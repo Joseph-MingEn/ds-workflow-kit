@@ -16,6 +16,8 @@ flowchart LR
     S5 --> S6["6. Retro (可選)\n3-5 行回顧"]
 ```
 
+> **回退與停止**：Stage 4 若是選型／複雜度問題可退回 Stage 2（Design）；若是題目條件理解錯誤可退回 Stage 1（Clarify）。Review & Verify **連續 3 輪**仍有未解 Blocker 或分歧時強制停下，交由使用者裁決，不要無限重跑。
+
 ---
 
 ## 2. 兩級情境與直接可用的 Prompt 範本
@@ -42,7 +44,7 @@ flowchart LR
 ```
 
 ### 情境 C：只需要單獨跑其中一個階段
-- **只想釐清規格與設計取捨**：`用 grill-me 針對這題的設計樹訪問我`
+- **只想釐清規格與設計取捨**：`用 /grill-me（或 grilling）針對這題的設計樹訪問我`
 - **只想寫設計與複雜度分析**：`執行 ds-design，幫我比較這題適合的資料結構與時間／空間複雜度`
 - **遇到怪 Bug、Segfault 或 TLE**：`執行 diagnosing-bugs，這組測資會 crash / 超時，幫我建最小重現並記錄到 journal.md`
 - **寫完想檢查複雜度與記憶體漏洞**：`執行 code-review，確認有沒有隱性 O(n^2)、邊界漏判或記憶體洩漏`
@@ -57,8 +59,8 @@ flowchart LR
 | `ds-workflow` | Core | 總控 orchestrator：分級、6 階段調度、`implement-checklist`、`journal.md`、`perf-tuning` |
 | `ds-design` | Core | Stage 2：資料模型與架構圖、候選資料結構比較、時間／空間複雜度推導與陷阱防呆 |
 | `ds-report` | Core | Stage 5：產出繁中 PDF 友善 `REPORT.md`、強制個人貢獻與 AI 協作核實、口試自檢問答 |
-| `grill-me` | Upstream | 觸發深度設計樹訪談（適合 Project 或需求模糊的作業） |
-| `grilling` | Upstream | 設計樹分輪訪談引擎（每次問完當前 frontier 並附建議答案） |
+| `grill-me` | Upstream | 觸發深度設計樹訪談的 slash alias（適合 Project 或需求模糊的作業）；實際引擎是 `grilling` |
+| `grilling` | Upstream + Overlay | Stage 1 設計樹分輪訪談引擎（DS 必問清單、subagent 不可用時改查本機檔案，再交接 `ds-design`） |
 | `tdd` | Upstream + Overlay | 紅綠測試循環（針對資料結構不變量、邊界測資與對拍測試） |
 | `diagnosing-bugs` | Upstream + Overlay | 嚴謹除錯流程：先建最小可重現迴圈 → 假設 → 驗證 → 修復並寫進 `journal.md` |
 | `code-review` | Upstream + Overlay + Adapter | Stage 4 合併審查與驗收：Standards（記憶體／邊界／Smells）＋ Spec & Complexity（核對實作 Big-O） |
@@ -73,9 +75,10 @@ flowchart LR
 - `.workflow/` 會自動被 `.gitignore` 忽略，完全不會汙染你要繳交的作業 repo。
 
 ### 4.2 「個人貢獻與 AI 協作說明」的人工核實機制
-- 在 Stage 5 定稿 `REPORT.md` 前，AI **必須停下**把這一段草稿交給你確認：
+- 在 Stage 5 定稿 `REPORT.md` 前，AI **必須停下**把 **Section 5（個人貢獻與 AI 協作）** 與 **Section 6（實作心得）** 草稿交給你確認：
   - 使用的 AI 模型名稱與工具是否正確？
   - 表格中寫的「本人主導決策／改寫／除錯」是否完全屬實？
+  - `<姓名 / 學號>` 是否已填、檔內是否還有 `<...>` 占位符？
   - 分組專題（若有）的組員分工是否正確？
 - 確認後才定稿，兼顧透明誠實與報告品質。
 

@@ -3,21 +3,23 @@
 無 PR、不強制開分支，但保持乾淨的 Git 紀律、紮實的邊界／記憶體驗證，以及即時紀錄 `journal.md`。
 
 ## 1. 輕量 Git Pre-flight（動工前）
-- [ ] 檢查 `git status`：確認工作區沒有無關的髒檔案或殘留編譯執行檔（如 `a.out`、`*.o`、`__pycache__`）。
+- [ ] **無 Git 資料夾時的降級**：若作業資料夾沒有 `.git/`，不要對 `git rev-parse` / `git status` / `git diff` 失敗而中斷，也**不要**擅自 `git init`。直接檢查作業的核心原始碼與測試檔，過程紀錄改依賴 `.workflow/<task-slug>/journal.md`。
+- [ ] 若已是 Git repo：檢查 `git status`，確認工作區沒有無關的髒檔案或殘留編譯執行檔（如 `a.out`、`*.o`、`__pycache__`）。
 - [ ] 確認 `.workflow/` 已被 `.gitignore` 忽略，不會意外被 `git add` 進作業提交。
 - [ ] 不強制開新 branch；直接於作業主分支或指定分支開發即可。
 
 ## 2. 實作紀律與小步 Commit
 - [ ] 確認**未違反作業禁用函式庫規則**（例如題目要求手刻 Heap / Hash Table / AVL Tree 時，不可偷呼叫內建 `std::priority_queue` / `std::unordered_map` / `heapq`）。
 - [ ] 嚴格維護資料結構不變量（Invariants，例如 BST 排序性、AVL 平衡因子、Heap 堆積性質、Hash Table 負載因子與 rehash 條件、指標雙向連結一致性）。
-- [ ] 每完成一個穩定節點（基礎結構、核心操作、關鍵 Bug 修復、壓力測試通過）做一次**小步 commit**，寫清楚做了什麼／修了什麼——這同時是 Stage 5 報告最可靠的客觀依據。
-- [ ] 遇到卡關 Bug 或效能異常時，不要盲猜亂改：讀 `../diagnosing-bugs/SKILL.md`，先建最小可重現測資再修正。
+- [ ] 每完成一個穩定節點（基礎結構、核心操作、關鍵 Bug 修復、壓力測試通過）做一次**小步 commit**（僅當已是 Git repo），寫清楚做了什麼／修了什麼——這同時是 Stage 5 報告最可靠的客觀依據。
+- [ ] 遇到卡關 Bug 或效能異常時，不要盲猜亂改：讀 [`../../diagnosing-bugs/SKILL.md`](../../diagnosing-bugs/SKILL.md)，先建最小可重現測資再修正。TLE / MLE 另見 [`./perf-tuning.md`](./perf-tuning.md)。
 
 ## 3. 語言別實作自檢（依本專案實際語言勾選）
 
 ### C / C++
 - [ ] 開啟嚴格編譯警告且零警告（建議 `g++ -std=c++17 -Wall -Wextra -Wpedantic -O2` 或對應 C 標準）。
 - [ ] 使用 AddressSanitizer / UndefinedBehaviorSanitizer（`-fsanitize=address,undefined`）或 `valgrind` 檢查記憶體洩漏、use-after-free、越界存取、未初始化讀取。
+- [ ] **macOS 洩漏檢查**：若未使用 ASan，可用 `leaks --atExit -- ./<bin>` 在行程結束時檢查仍未釋放的配置。
 - [ ] 檢查 Rule of Three / Five（若有動態配置 `new` / `malloc`，確認解構子釋放完整、copy constructor / copy assignment 或禁用拷貝不造成 double free）。
 - [ ] 檢查整數溢位（如 `(left + right) / 2` 改 `left + (right - left) / 2`、`int` vs `long long`）與非必要的傳值拷貝（避免隱性 $O(n)$ 拷貝）。
 

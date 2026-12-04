@@ -1,0 +1,3 @@
+interface:
+  display_name: "DS Report"
+  short_description: "Write a verified course REPORT.md with AI collaboration notes"

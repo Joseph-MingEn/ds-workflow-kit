@@ -40,6 +40,7 @@
 │   └── mattpocock/                      # 5 個精選上游 skills（grilling, grill-me, tdd, diagnosing-bugs, code-review）與 LICENSE
 ├── overlays/                            # 建置時插在 frontmatter 之後，覆蓋衝突的上游正文（移除 PR、補上 DS 檢核）
 │   ├── code-review.md                   # 內含 <!-- ADAPTER:independent-review -->
+│   ├── grilling.md
 │   ├── tdd.md
 │   └── diagnosing-bugs.md
 ├── adapters/                            # 四平台最小差異層（claude-code / codex / antigravity / cursor）

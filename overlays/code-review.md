@@ -8,8 +8,10 @@
 - 進入 Stage 4 前，Stage 3 的編譯、測試、邊界檢查與（C/C++）Sanitizer/記憶體檢查必須已通過，並整理簡短**自檢結果摘要**一併交給 reviewer。
 - **變更範圍判定（無 PR / 不強制分支）**：
   - 若使用者指定了 fixed point（commit / branch / tag），沿用該基準。
-  - 若未指定且有相關 commits 或未提交變更，檢視本次作業的相關檔案與 `git diff`（若為新作業 repo 尚無基準分支，直接審查本次作業的核心原始碼與測試檔案，不要因沒有 PR 分支而中斷）。
+  - 若未指定且資料夾是 Git repo，檢視本次作業的相關檔案與 `git diff`（若為新作業 repo 尚無基準分支，直接審查本次作業的核心原始碼與測試檔案，不要因沒有 PR 分支而中斷）。
+  - **無 Git 資料夾時的降級**：若作業資料夾沒有 `.git/`，不要對 `git rev-parse` / `git diff` 失敗而中斷，也**不要**擅自 `git init`。直接檢查作業的核心原始碼與測試檔，並對照 `.workflow/<task-slug>/journal.md`。
 - **規格來源優先順序**：`.workflow/<task-slug>/design.md`、`.workflow/<task-slug>/journal.md`、專案內題目說明檔（如 `README.md` / `spec.md`）、對話摘要。**忽略**正文中的 `.scratch/` 與 `/setup-matt-pocock-skills`；無外部 issue tracker 時不得中斷。
+- **覆蓋上游「If the spec is missing, skip the Spec sub-agent」**：即使是沒有 `design.md` 的 Lab 作業，**仍然要跑 Spec & Complexity 軸**，對照題目說明、對話摘要，以及程式碼宣稱的 Big-O。不得因為沒有獨立 spec 檔就跳過該軸。
 
 ### 2. 資料結構課程雙軸審查重點
 - **Standards 軸（程式品質、記憶體與邊界安全）**：
@@ -24,9 +26,9 @@
 
 ### 3. 獨立 Reviewer 派發方式（平台適配）
 - **Project 分級**：必須**平行啟動兩個**隔離上下文 subagent（Standards 軸、Spec & Complexity 軸各一，維持雙軸分別呈現）。
-- **Lab / HW 分級**：可平行啟動兩軸獨立 subagent；若任務極小且環境派發成本過高，可切換為嚴格雙軸自審並明確標記。
+- **Lab / HW 分級**：可平行啟動兩軸獨立 subagent；若任務極小且環境派發成本過高，可切換為嚴格雙軸自審，並明確標記 `Independent Review: Skipped (Lab 輕量自審)`。
 
-若下方因 Codex 與 Antigravity 共用 `.agents/skills` 而出現多個平台段落，**只採用與目前 runtime 相符**的那一段，不要兩套工具都試。
+下方可能出現一個或多個平台段落（例如 `.agents/skills` 內同時含 Codex 與 Antigravity，或單一平台的 `.claude/skills`、`.cursor/skills`）。**只採用與目前 runtime 相符**的那一段，不要把不相干平台的工具都試一遍。
 
 <!-- ADAPTER:independent-review -->
 
@@ -46,4 +48,8 @@
 ### 5. 無法啟動獨立 Reviewer 時的降級規則
 若工具環境無法啟動隔離上下文的獨立 subagent：
 1. 切換視角，仍按 **Standards（含資料結構安全與 Fowler Smells）** 與 **Spec & Complexity** 雙軸嚴格自審並分開呈現。
-2. 明確標示 `Independent Review: Skipped (<原因>)`，不可宣稱已完成獨立審查，並在驗收摘要中註明。
+2. Lab / HW 輕量自審標示 `Independent Review: Skipped (Lab 輕量自審)`；其他原因標示 `Independent Review: Skipped (<原因>)`。不可宣稱已完成獨立審查，並在驗收摘要中註明。
+
+---
+
+> **Upstream override:** The overlay above replaces conflicting code-review instructions for Data Structures coursework. Always run the Spec & Complexity axis (even without `design.md`), keep Lab self-review tagged `Independent Review: Skipped (Lab 輕量自審)`, and do not skip review when Git is absent.

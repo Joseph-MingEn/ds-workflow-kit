@@ -1,0 +1,3 @@
+interface:
+  display_name: "DS Design"
+  short_description: "Compare data structures and derive time/space complexity"

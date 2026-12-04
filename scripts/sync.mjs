@@ -38,14 +38,16 @@ const UNRESOLVED_ADAPTER_RE = /<!--\s*ADAPTER:[^>]*-->/;
 const FRONTMATTER_RE = /^(\uFEFF)?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/;
 const TEXT_EXTENSIONS = new Set(['.md', '.yaml', '.yml', '.json', '.txt', '.sh', '.mjs', '.js', '.ts']);
 
-// Non-comment, non-negated patterns that ignore the repo-root `.workflow/` tree.
-const ROOT_WORKFLOW_IGNORE_PATTERNS = new Set([
+const DIRECTORY_LEVEL_WORKFLOW_IGNORES = new Set([
   '.workflow',
   '.workflow/',
   '/.workflow',
   '/.workflow/',
   '**/.workflow',
   '**/.workflow/',
+]);
+
+const CHILD_LEVEL_WORKFLOW_IGNORES = new Set([
   '.workflow/*',
   '/.workflow/*',
   '**/.workflow/*',
@@ -58,12 +60,16 @@ const UNINSTALL_PRUNE_ERROR =
   'Cannot combine --uninstall with --prune. Uninstall removes the kit; prune only deletes stale kit-owned files during a sync. Run them as separate commands.';
 
 export function normalizePlatforms(input) {
-  if (!input || input.length === 0) {
+  if (input == null || (Array.isArray(input) && input.length === 0)) {
     return [...ALL_PLATFORMS];
   }
-  const raw = Array.isArray(input) ? input : String(input).split(',');
-  const result = [];
+  const raw = Array.isArray(input) ? input : [input];
+  const tokens = [];
   for (const item of raw) {
+    tokens.push(...String(item).split(','));
+  }
+  const result = [];
+  for (const item of tokens) {
     const token = item.trim().toLowerCase();
     if (!token) continue;
     const normalized = PLATFORM_ALIASES[token];
@@ -91,8 +97,10 @@ function fromPosix(rel) {
 }
 
 function isSafeRel(rel) {
-  if (typeof rel !== 'string' || rel.length === 0 || path.isAbsolute(rel)) return false;
-  const parts = rel.split(/[/\\]/);
+  if (typeof rel !== 'string' || rel.length === 0) return false;
+  if (rel.includes('\\') || rel.includes('\0')) return false;
+  if (path.isAbsolute(rel)) return false;
+  const parts = rel.split('/');
   return parts.every((part) => part.length > 0 && part !== '.' && part !== '..');
 }
 
@@ -100,9 +108,59 @@ function isSafeSkillName(name) {
   return typeof name === 'string' && name.length > 0 && !name.includes('/') && !name.includes('\\') && name !== '.' && name !== '..';
 }
 
+function isAllowedManifestFileRel(rel) {
+  if (!isSafeRel(rel)) return false;
+  const parts = rel.split('/');
+  if (parts.length === 1) {
+    return rel === 'THIRD_PARTY_NOTICES.md' || rel === MANIFEST_FILENAME;
+  }
+  return isSafeSkillName(parts[0]);
+}
+
 function pathEscapes(root, candidate) {
   const rel = path.relative(path.resolve(root), path.resolve(candidate));
   return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
+function detectNewline(content) {
+  return content.includes('\r\n') ? '\r\n' : '\n';
+}
+
+function endsWithBlankLine(content) {
+  return content.endsWith('\n\n') || content.endsWith('\r\n\r\n');
+}
+
+function markerIndexes(content, marker) {
+  const indexes = [];
+  let from = 0;
+  while (from <= content.length) {
+    const idx = content.indexOf(marker, from);
+    if (idx === -1) break;
+    indexes.push(idx);
+    from = idx + marker.length;
+  }
+  return indexes;
+}
+
+function inspectMarkers(content) {
+  const starts = markerIndexes(content, START_MARKER);
+  const ends = markerIndexes(content, END_MARKER);
+  if (starts.length > 1 || ends.length > 1) {
+    throw new Error(
+      `Malformed ds-workflow-kit markers detected (duplicate ${START_MARKER} or ${END_MARKER}).`,
+    );
+  }
+  const startIdx = starts.length === 1 ? starts[0] : -1;
+  const endIdx = ends.length === 1 ? ends[0] : -1;
+  if ((startIdx !== -1 && endIdx === -1) || (startIdx === -1 && endIdx !== -1)) {
+    throw new Error(
+      `Malformed ds-workflow-kit markers detected (found only one of ${START_MARKER} / ${END_MARKER}).`,
+    );
+  }
+  if (startIdx !== -1 && endIdx < startIdx) {
+    throw new Error('Malformed ds-workflow-kit markers detected (end marker precedes start marker).');
+  }
+  return { startIdx, endIdx };
 }
 
 // Realpath the deepest existing ancestor so symlink parents (macOS /tmp -> /private/tmp)
@@ -125,13 +183,26 @@ function canonicalizeExistingRoot(root) {
   }
 }
 
-function walkTargetPath(resolvedTarget, targetPath) {
-  const root = path.resolve(resolvedTarget);
+function walkTargetPath(resolvedRoot, targetPath) {
+  const root = path.resolve(resolvedRoot);
   const canonicalRoot = canonicalizeExistingRoot(root);
   const abs = path.resolve(targetPath);
   const rel = path.relative(root, abs);
-  if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
     throw new Error(`Refusing to access path outside target directory: ${abs}`);
+  }
+  if (rel === '') {
+    let st;
+    try {
+      st = fs.lstatSync(abs);
+    } catch (err) {
+      if (err.code === 'ENOENT') return { missing: true, finalSymlink: false, escapes: false };
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to follow intermediate symlink "${abs}".`);
+    }
+    return { missing: false, finalSymlink: false, escapes: false };
   }
 
   const parts = rel.split(path.sep).filter(Boolean);
@@ -148,29 +219,39 @@ function walkTargetPath(resolvedTarget, targetPath) {
 
     const isLast = i === parts.length - 1;
     if (st.isSymbolicLink()) {
+      if (!isLast) {
+        throw new Error(`Refusing to follow intermediate symlink "${next}".`);
+      }
       let real = null;
       try {
         real = fs.realpathSync(next);
       } catch (err) {
         if (err.code === 'ENOENT') {
-          if (isLast) return { missing: false, finalSymlink: true, escapes: false, dangling: true };
-          throw new Error(`Refusing to follow broken symlink "${next}".`);
+          return { missing: false, finalSymlink: true, escapes: false, dangling: true };
         }
         throw new Error(`Refusing to follow symlink "${next}": ${err.message}`);
       }
       const escapes = pathEscapes(canonicalRoot, real);
-      if (isLast) return { missing: false, finalSymlink: true, escapes, real };
-      if (escapes) {
-        throw new Error(
-          `Refusing to follow symlink "${next}" -> "${real}" because it escapes the target directory.`,
-        );
-      }
-      current = real;
-      continue;
+      return { missing: false, finalSymlink: true, escapes, real };
+    }
+    if (!isLast && !st.isDirectory()) {
+      throw new Error(`Refusing to traverse non-directory "${next}".`);
     }
     current = next;
   }
   return { missing: false, finalSymlink: false, escapes: false };
+}
+
+function inspectContainedPath(resolvedTarget, targetPath, { bundleRoot = null, allowFinalSymlink = false } = {}) {
+  const info = walkTargetPath(resolvedTarget, targetPath);
+  if (bundleRoot) {
+    walkTargetPath(bundleRoot, targetPath);
+  }
+  if (info.finalSymlink && !allowFinalSymlink) {
+    const why = info.escapes ? ' because it escapes the target directory' : info.dangling ? ' (dangling symlink)' : '';
+    throw new Error(`Refusing to access symlink "${targetPath}"${why}.`);
+  }
+  return info;
 }
 
 function readUtf8(filePath) {
@@ -228,29 +309,30 @@ function isWorkflowNegationPattern(pattern) {
 }
 
 function classifyGitignore(existingContent) {
-  let hasCoveringIgnore = false;
+  let dirIgnored = false;
+  let childrenIgnored = false;
   let hasWorkflowNegation = false;
-  let negationUncoversRoot = false;
   if (!existingContent) {
-    return { hasCoveringIgnore, hasWorkflowNegation, negationUncoversRoot };
+    return { hasCoveringIgnore: false, hasWorkflowNegation: false, negationUncoversRoot: false };
   }
-  for (const line of existingContent.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    if (trimmed.startsWith('!')) {
-      const pattern = trimmed.slice(1).trim();
-      if (isWorkflowNegationPattern(pattern)) {
-        hasWorkflowNegation = true;
-        if (ROOT_WORKFLOW_IGNORE_PATTERNS.has(pattern)) negationUncoversRoot = true;
-      }
+  for (const rawLine of existingContent.split(/\r?\n/)) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (line.startsWith('#')) continue;
+    const patternLine = line.replace(/[ \t]+$/, '');
+    if (!patternLine) continue;
+    const negated = patternLine.startsWith('!');
+    const pattern = negated ? patternLine.slice(1) : patternLine;
+    if (negated) {
+      if (isWorkflowNegationPattern(pattern)) hasWorkflowNegation = true;
+      if (DIRECTORY_LEVEL_WORKFLOW_IGNORES.has(pattern)) dirIgnored = false;
+      if (CHILD_LEVEL_WORKFLOW_IGNORES.has(pattern)) childrenIgnored = false;
       continue;
     }
-    // Last matching root rule wins: a later ignore covers a root an earlier negation uncovered.
-    if (ROOT_WORKFLOW_IGNORE_PATTERNS.has(trimmed)) {
-      hasCoveringIgnore = true;
-      negationUncoversRoot = false;
-    }
+    if (DIRECTORY_LEVEL_WORKFLOW_IGNORES.has(pattern)) dirIgnored = true;
+    if (CHILD_LEVEL_WORKFLOW_IGNORES.has(pattern)) childrenIgnored = true;
   }
+  const hasCoveringIgnore = dirIgnored || (!dirIgnored && childrenIgnored);
+  const negationUncoversRoot = !hasCoveringIgnore && hasWorkflowNegation;
   return { hasCoveringIgnore, hasWorkflowNegation, negationUncoversRoot };
 }
 
@@ -307,17 +389,52 @@ function listFileRels(dir, base) {
   return out;
 }
 
-function resolveUpstreamSkillDir(upstreamRoot, skillName) {
-  const candidates = [
-    path.join(upstreamRoot, 'skills', skillName),
-    path.join(upstreamRoot, 'skills', 'engineering', skillName),
-    path.join(upstreamRoot, 'skills', 'productivity', skillName),
-    path.join(upstreamRoot, skillName),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(path.join(candidate, 'SKILL.md'))) {
-      return candidate;
+function walkUnfollowed(root, relParts) {
+  const resolvedRoot = path.resolve(root);
+  let current = resolvedRoot;
+  let st = null;
+  for (const part of relParts) {
+    if (!part || part === '.' || part === '..' || part.includes('/') || part.includes('\\')) {
+      throw new Error(`Invalid upstream path component ${JSON.stringify(part)}.`);
     }
+    const next = path.join(current, part);
+    if (pathEscapes(resolvedRoot, next)) {
+      throw new Error(`Refusing to access path outside upstream directory: ${next}`);
+    }
+    try {
+      st = fs.lstatSync(next);
+    } catch (err) {
+      if (err.code === 'ENOENT') return { missing: true, path: next };
+      throw err;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing to follow symlink "${next}".`);
+    }
+    current = next;
+  }
+  return { missing: false, path: current, stat: st };
+}
+
+function resolveUpstreamSkillDir(upstreamRoot, skillName) {
+  if (!isSafeSkillName(skillName)) {
+    throw new Error(`Invalid upstream skill name ${JSON.stringify(skillName)}.`);
+  }
+  const candidates = [
+    ['skills', skillName],
+    ['skills', 'engineering', skillName],
+    ['skills', 'productivity', skillName],
+    [skillName],
+  ];
+  for (const parts of candidates) {
+    const dirInfo = walkUnfollowed(upstreamRoot, parts);
+    if (dirInfo.missing) continue;
+    if (!dirInfo.stat.isDirectory()) continue;
+    const skillMd = walkUnfollowed(upstreamRoot, [...parts, 'SKILL.md']);
+    if (skillMd.missing) continue;
+    if (!skillMd.stat.isFile()) {
+      throw new Error(`Upstream SKILL.md is not a regular file: ${skillMd.path}`);
+    }
+    return dirInfo.path;
   }
   throw new Error(
     `Upstream skill "${skillName}" not found under ${upstreamRoot} (checked flat and engineering/productivity layouts).`,
@@ -356,23 +473,26 @@ function discoverSkillSources(kitRoot, upstreamDir) {
   return [...skills.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function collectKnownOwnedRels(skillSources) {
+  const owned = new Set(['THIRD_PARTY_NOTICES.md', MANIFEST_FILENAME]);
+  for (const skill of skillSources) {
+    for (const file of collectFilesRecursive(skill.srcDir)) {
+      owned.add(toPosix(path.join(skill.name, file.relativePath)));
+    }
+    if (skill.name === 'ds-workflow') {
+      owned.add('ds-workflow/references/sop.md');
+    }
+  }
+  return owned;
+}
+
 export function upsertMarkedSection(existingContent, blockBody) {
   const markedBlock = `${START_MARKER}\n${blockBody.trim()}\n${END_MARKER}`;
-  if (!existingContent) {
+  if (!existingContent || !existingContent.trim()) {
     return `${markedBlock}\n`;
   }
 
-  const startIdx = existingContent.indexOf(START_MARKER);
-  const endIdx = existingContent.indexOf(END_MARKER);
-
-  if ((startIdx !== -1 && endIdx === -1) || (startIdx === -1 && endIdx !== -1)) {
-    throw new Error(
-      `Malformed ds-workflow-kit markers detected (found only one of ${START_MARKER} / ${END_MARKER}).`,
-    );
-  }
-  if (startIdx !== -1 && endIdx < startIdx) {
-    throw new Error('Malformed ds-workflow-kit markers detected (end marker precedes start marker).');
-  }
+  const { startIdx, endIdx } = inspectMarkers(existingContent);
 
   if (startIdx !== -1 && endIdx !== -1) {
     const before = existingContent.slice(0, startIdx);
@@ -382,6 +502,46 @@ export function upsertMarkedSection(existingContent, blockBody) {
 
   const trimmed = existingContent.replace(/\s+$/, '');
   return `${trimmed}\n\n${markedBlock}\n`;
+}
+
+export function stripMarkedSection(existingContent) {
+  if (!existingContent) {
+    return { changed: false, content: '' };
+  }
+
+  const { startIdx, endIdx } = inspectMarkers(existingContent);
+  if (startIdx === -1 && endIdx === -1) {
+    return { changed: false, content: existingContent };
+  }
+
+  let spliceEnd = endIdx + END_MARKER.length;
+  if (existingContent.startsWith('\r\n', spliceEnd)) spliceEnd += 2;
+  else if (existingContent.startsWith('\n', spliceEnd)) spliceEnd += 1;
+
+  const before = existingContent.slice(0, startIdx);
+  const after = existingContent.slice(spliceEnd);
+  const beforeCore = before.replace(/(\r?\n)+$/, '');
+  const afterCore = after.replace(/^(\r?\n)+/, '');
+  const nl = detectNewline(existingContent);
+
+  if (!beforeCore && !afterCore) {
+    return { changed: true, content: '' };
+  }
+  if (!beforeCore) {
+    const content = afterCore.endsWith('\n') ? afterCore : `${afterCore}${nl}`;
+    return { changed: true, content };
+  }
+  if (!afterCore) {
+    return { changed: true, content: `${beforeCore}${nl}` };
+  }
+
+  const beforeNewlines = before.match(/(\r?\n)+$/)?.[0] || '';
+  const afterNewlines = after.match(/^(\r?\n)+/)?.[0] || '';
+  const newlineCount = `${beforeNewlines}${afterNewlines}`.replace(/\r/g, '').length;
+  const join = newlineCount >= 2 ? `${nl}${nl}` : nl;
+  let content = `${beforeCore}${join}${afterCore}`;
+  if (!content.endsWith('\n')) content += nl;
+  return { changed: true, content };
 }
 
 function ensureGitignoreEntry(existingContent, entry) {
@@ -397,30 +557,33 @@ function ensureGitignoreEntry(existingContent, entry) {
     };
   }
 
-  const prefix = existingContent && !existingContent.endsWith('\n') ? `${existingContent}\n` : existingContent || '';
-  const separator = prefix && !prefix.endsWith('\n\n') ? '\n' : '';
+  const nl = existingContent && existingContent.includes('\r\n') ? '\r\n' : '\n';
+  let prefix = existingContent || '';
+  if (prefix && !prefix.endsWith('\n')) prefix += nl;
+  const separator = prefix && !endsWithBlankLine(prefix) ? nl : '';
   return {
     changed: true,
-    content: `${prefix}${separator}# Local workflow scratch files (ds-workflow-kit)\n${entry}\n`,
+    content: `${prefix}${separator}# Local workflow scratch files (ds-workflow-kit)${nl}${entry}${nl}`,
     warning: null,
   };
 }
 
-function readExistingTargetUtf8(resolvedTarget, targetPath) {
-  const info = walkTargetPath(resolvedTarget, targetPath);
-  if (info.missing) return '';
-  if (info.finalSymlink) {
-    const why = info.escapes ? ' because it escapes the target directory' : '';
-    throw new Error(`Refusing to read through symlink "${targetPath}"${why}.`);
-  }
-  return readUtf8(targetPath);
+function createMutationPlan() {
+  return {
+    writes: [],
+    unlinks: [],
+    dirRemoves: [],
+    pruneDirs: [],
+  };
 }
 
-function writePlannedFile(resolvedTarget, targetPath, content, dryRun, actions) {
-  const info = walkTargetPath(resolvedTarget, targetPath);
-  if (info.finalSymlink) {
-    const why = info.escapes ? ' because it escapes the target directory' : '';
-    throw new Error(`Refusing to write through symlink "${targetPath}"${why}.`);
+function recordWrite(plan, actions, resolvedTarget, targetPath, content, { bundleRoot = null } = {}) {
+  const info = inspectContainedPath(resolvedTarget, targetPath, { bundleRoot, allowFinalSymlink: false });
+  if (!info.missing) {
+    const st = fs.lstatSync(targetPath);
+    if (st.isDirectory()) {
+      throw new Error(`Refusing to write to directory path "${targetPath}".`);
+    }
   }
 
   const existed = !info.missing;
@@ -433,48 +596,90 @@ function writePlannedFile(resolvedTarget, targetPath, content, dryRun, actions) 
     (Buffer.isBuffer(content) ? Buffer.isBuffer(current) && current.equals(content) : current === content);
   const status = !existed ? 'create' : same ? 'unchanged' : 'update';
   actions.push({ path: targetPath, status });
-
-  if (!dryRun && status !== 'unchanged') {
-    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-    if (Buffer.isBuffer(content)) fs.writeFileSync(targetPath, content);
-    else fs.writeFileSync(targetPath, content, 'utf8');
-  }
+  plan.writes.push({ path: targetPath, content, status });
 }
 
-function removePlannedPath(resolvedTarget, targetPath, dryRun, actions) {
-  const info = walkTargetPath(resolvedTarget, targetPath);
+function recordUnlink(plan, actions, resolvedTarget, targetPath, { bundleRoot = null } = {}) {
+  const info = inspectContainedPath(resolvedTarget, targetPath, { bundleRoot, allowFinalSymlink: true });
   if (info.missing) return;
+  if (!info.finalSymlink) {
+    const st = fs.lstatSync(targetPath);
+    if (st.isDirectory()) {
+      throw new Error(`Refusing to delete directory "${targetPath}" as a file.`);
+    }
+  }
   actions.push({ path: targetPath, status: 'remove' });
-  if (dryRun) return;
-  if (info.finalSymlink) {
-    fs.unlinkSync(targetPath);
+  plan.unlinks.push(targetPath);
+}
+
+function recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, skillName) {
+  if (!isSafeSkillName(skillName)) {
+    throw new Error(`Refusing to remove invalid skill directory name ${JSON.stringify(skillName)}.`);
+  }
+  const expected = path.join(outputDir, skillName);
+  if (path.resolve(skillDir) !== path.resolve(expected)) {
+    throw new Error(`Refusing to remove skill directory outside bundle: ${skillDir}`);
+  }
+  inspectContainedPath(resolvedTarget, skillDir, { bundleRoot: outputDir, allowFinalSymlink: true });
+  let st;
+  try {
+    st = fs.lstatSync(skillDir);
+  } catch (err) {
+    if (err.code === 'ENOENT') return;
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    recordUnlink(plan, actions, resolvedTarget, skillDir, { bundleRoot: outputDir });
     return;
   }
-  fs.rmSync(targetPath, { recursive: true, force: true });
+  if (!st.isDirectory()) {
+    recordUnlink(plan, actions, resolvedTarget, skillDir, { bundleRoot: outputDir });
+    return;
+  }
+  actions.push({ path: skillDir, status: 'remove' });
+  plan.dirRemoves.push(skillDir);
 }
 
-function stripMarkedSection(existingContent) {
-  if (!existingContent) {
-    return { changed: false, content: '' };
+function applyPlan(plan, dryRun) {
+  if (dryRun) return;
+  const writeSet = new Set(plan.writes.map((item) => item.path));
+  for (const item of plan.writes) {
+    if (item.status === 'unchanged') continue;
+    fs.mkdirSync(path.dirname(item.path), { recursive: true });
+    if (Buffer.isBuffer(item.content)) fs.writeFileSync(item.path, item.content);
+    else fs.writeFileSync(item.path, item.content, 'utf8');
   }
-
-  const startIdx = existingContent.indexOf(START_MARKER);
-  const endIdx = existingContent.indexOf(END_MARKER);
-
-  if (startIdx === -1 && endIdx === -1) {
-    return { changed: false, content: existingContent };
+  const seenUnlinks = new Set();
+  for (const targetPath of plan.unlinks) {
+    if (writeSet.has(targetPath) || seenUnlinks.has(targetPath)) continue;
+    seenUnlinks.add(targetPath);
+    try {
+      fs.unlinkSync(targetPath);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
   }
-  if ((startIdx !== -1 && endIdx === -1) || (startIdx === -1 && endIdx !== -1) || endIdx < startIdx) {
-    throw new Error(
-      `Malformed ds-workflow-kit markers detected (found only one of ${START_MARKER} / ${END_MARKER}).`,
-    );
+  for (const dir of plan.dirRemoves) {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
+  for (const dir of plan.pruneDirs) {
+    pruneEmptySubdirectories(dir);
+  }
+}
 
-  const before = existingContent.slice(0, startIdx);
-  const after = existingContent.slice(endIdx + END_MARKER.length);
-  let content = `${before}${after}`.replace(/\n{3,}/g, '\n\n').replace(/^\s+/, '').replace(/\s+$/, '');
-  if (content) content += '\n';
-  return { changed: true, content };
+function readExistingTargetUtf8(resolvedTarget, targetPath, { bundleRoot = null } = {}) {
+  const info = walkTargetPath(resolvedTarget, targetPath);
+  if (bundleRoot) walkTargetPath(bundleRoot, targetPath);
+  if (info.missing) return '';
+  if (info.finalSymlink) {
+    const why = info.escapes ? ' because it escapes the target directory' : '';
+    throw new Error(`Refusing to read through symlink "${targetPath}"${why}.`);
+  }
+  const st = fs.lstatSync(targetPath);
+  if (st.isDirectory()) {
+    throw new Error(`Refusing to read directory path "${targetPath}".`);
+  }
+  return readUtf8(targetPath);
 }
 
 function buildThirdPartyNotices(kitRoot, upstreamDir) {
@@ -482,15 +687,18 @@ function buildThirdPartyNotices(kitRoot, upstreamDir) {
     ? path.resolve(upstreamDir)
     : path.join(kitRoot, 'upstream', 'mattpocock');
   const candidates = [
-    path.join(resolvedUpstream, 'LICENSE'),
-    path.join(kitRoot, 'upstream', 'mattpocock', 'LICENSE'),
+    { root: resolvedUpstream, parts: ['LICENSE'] },
+    { root: path.join(kitRoot, 'upstream', 'mattpocock'), parts: ['LICENSE'] },
   ];
   let license = 'MIT License (see upstream/mattpocock/LICENSE).';
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      license = readUtf8(candidate).trim();
-      break;
+    const info = walkUnfollowed(candidate.root, candidate.parts);
+    if (info.missing) continue;
+    if (!info.stat.isFile()) {
+      throw new Error(`Upstream LICENSE is not a regular file: ${info.path}`);
     }
+    license = readUtf8(info.path).trim();
+    break;
   }
   return `# Third-party notices
 
@@ -540,23 +748,37 @@ function mergeInstalledSharedPlatforms(resolvedTarget, agentsPlatforms, replaceS
 
 function readManifest(resolvedTarget, outputDir) {
   const manifestPath = path.join(outputDir, MANIFEST_FILENAME);
-  const info = walkTargetPath(resolvedTarget, manifestPath);
+  const info = inspectContainedPath(resolvedTarget, manifestPath, { bundleRoot: outputDir, allowFinalSymlink: false });
   if (info.missing) return null;
-  if (info.finalSymlink) {
-    throw new Error(`Refusing to read kit manifest through symlink "${manifestPath}".`);
-  }
+  const raw = fs.readFileSync(manifestPath, 'utf8');
+  let parsed;
   try {
-    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    return {
-      platforms: Array.isArray(parsed.platforms) ? parsed.platforms.filter((item) => typeof item === 'string') : [],
-      skills: Array.isArray(parsed.skills) ? parsed.skills.filter((item) => typeof item === 'string') : [],
-      files: Array.isArray(parsed.files) ? parsed.files.filter((item) => typeof item === 'string') : [],
-    };
+    parsed = JSON.parse(raw);
   } catch (err) {
-    if (err instanceof SyntaxError) return null;
+    if (err instanceof SyntaxError) {
+      throw new Error(`Corrupted kit manifest "${manifestPath}": ${err.message}`);
+    }
     throw err;
   }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Corrupted kit manifest "${manifestPath}": expected a JSON object.`);
+  }
+  const files = Array.isArray(parsed.files) ? parsed.files : null;
+  if (parsed.files != null && !Array.isArray(parsed.files)) {
+    throw new Error(`Corrupted kit manifest "${manifestPath}": "files" must be an array.`);
+  }
+  const safeFiles = [];
+  for (const rel of files || []) {
+    if (typeof rel !== 'string' || !isAllowedManifestFileRel(rel)) {
+      throw new Error(`Corrupted kit manifest "${manifestPath}": invalid path ${JSON.stringify(rel)}.`);
+    }
+    safeFiles.push(rel);
+  }
+  return {
+    platforms: Array.isArray(parsed.platforms) ? parsed.platforms.filter((item) => typeof item === 'string') : [],
+    skills: Array.isArray(parsed.skills) ? parsed.skills.filter((item) => typeof item === 'string') : [],
+    files: safeFiles,
+  };
 }
 
 function renderManifest(platforms, skills, files) {
@@ -599,7 +821,16 @@ function pruneEmptySubdirectories(dir) {
   }
 }
 
-function removeKitOwnedEntries(resolvedTarget, outputDir, manifest, skillNames, dryRun, actions, warnings) {
+function removeKitOwnedEntries(
+  plan,
+  resolvedTarget,
+  outputDir,
+  manifest,
+  skillNames,
+  knownOwnedRels,
+  actions,
+  warnings,
+) {
   const skills = new Set(skillNames.filter(isSafeSkillName));
   if (manifest) {
     for (const name of manifest.skills || []) {
@@ -608,17 +839,48 @@ function removeKitOwnedEntries(resolvedTarget, outputDir, manifest, skillNames, 
   }
 
   if (!manifest) {
-    for (const name of [...skills].sort()) {
-      removePlannedPath(resolvedTarget, path.join(outputDir, name), dryRun, actions);
+    let outputDirExists = false;
+    try {
+      const outputStat = fs.lstatSync(outputDir);
+      outputDirExists = outputStat.isDirectory() || outputStat.isSymbolicLink();
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
     }
-    removePlannedPath(resolvedTarget, path.join(outputDir, 'THIRD_PARTY_NOTICES.md'), dryRun, actions);
-    removePlannedPath(resolvedTarget, path.join(outputDir, MANIFEST_FILENAME), dryRun, actions);
+    if (outputDirExists) {
+      warnings.push(
+        `No ${MANIFEST_FILENAME} in ${relativeToTarget(resolvedTarget, outputDir)}; uninstall will only remove known kit-owned files and will preserve unrecognized files.`,
+      );
+    }
+    for (const rel of [...knownOwnedRels].sort()) {
+      if (!isAllowedManifestFileRel(rel)) continue;
+      recordUnlink(plan, actions, resolvedTarget, path.join(outputDir, fromPosix(rel)), {
+        bundleRoot: outputDir,
+      });
+    }
+    for (const name of [...skills].sort()) {
+      plan.pruneDirs.push(path.join(outputDir, name));
+      const skillDir = path.join(outputDir, name);
+      let leftovers = [];
+      try {
+        leftovers = listFileRels(skillDir, outputDir).filter((rel) => !knownOwnedRels.has(rel));
+      } catch (err) {
+        if (err.code === 'ENOENT') continue;
+        throw err;
+      }
+      if (leftovers.length === 0) {
+        recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
+      } else {
+        warnings.push(
+          `Uninstall left ${relativeToTarget(resolvedTarget, skillDir)} in place because it still contains files that are not owned by ds-workflow-kit.`,
+        );
+      }
+    }
     return;
   }
 
   const owned = new Set();
   for (const rel of manifest.files || []) {
-    if (isSafeRel(rel)) owned.add(toPosix(rel));
+    if (isAllowedManifestFileRel(rel)) owned.add(toPosix(rel));
   }
   owned.add('THIRD_PARTY_NOTICES.md');
   owned.add(toPosix(MANIFEST_FILENAME));
@@ -634,13 +896,13 @@ function removeKitOwnedEntries(resolvedTarget, outputDir, manifest, skillNames, 
       throw err;
     }
     if (ownStat.isSymbolicLink() || !ownStat.isDirectory()) {
-      removePlannedPath(resolvedTarget, skillDir, dryRun, actions);
+      recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
       removedSkillDirs.add(name);
       continue;
     }
     const leftovers = listFileRels(skillDir, outputDir).filter((rel) => !owned.has(rel));
     if (leftovers.length === 0) {
-      removePlannedPath(resolvedTarget, skillDir, dryRun, actions);
+      recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
       removedSkillDirs.add(name);
     } else {
       warnings.push(
@@ -652,18 +914,18 @@ function removeKitOwnedEntries(resolvedTarget, outputDir, manifest, skillNames, 
   for (const rel of [...owned].sort()) {
     const top = rel.split('/')[0];
     if (removedSkillDirs.has(top)) continue;
-    removePlannedPath(resolvedTarget, path.join(outputDir, fromPosix(rel)), dryRun, actions);
+    recordUnlink(plan, actions, resolvedTarget, path.join(outputDir, fromPosix(rel)), {
+      bundleRoot: outputDir,
+    });
   }
 
-  if (!dryRun) {
-    for (const name of skills) {
-      if (removedSkillDirs.has(name)) continue;
-      pruneEmptySubdirectories(path.join(outputDir, name));
-    }
+  for (const name of skills) {
+    if (removedSkillDirs.has(name)) continue;
+    plan.pruneDirs.push(path.join(outputDir, name));
   }
 }
 
-function stripEntryFile(resolvedTarget, filePath, dryRun, actions) {
+function stripEntryFile(plan, resolvedTarget, filePath, actions) {
   const info = walkTargetPath(resolvedTarget, filePath);
   if (info.missing) return;
   if (info.finalSymlink) {
@@ -672,33 +934,46 @@ function stripEntryFile(resolvedTarget, filePath, dryRun, actions) {
   const { changed, content } = stripMarkedSection(readUtf8(filePath));
   if (!changed) return;
   if (!content.trim()) {
-    removePlannedPath(resolvedTarget, filePath, dryRun, actions);
+    recordUnlink(plan, actions, resolvedTarget, filePath);
   } else {
-    writePlannedFile(resolvedTarget, filePath, content, dryRun, actions);
+    recordWrite(plan, actions, resolvedTarget, filePath, content);
   }
 }
 
 function cleanupOwnedPaths({
+  plan,
   resolvedTarget,
   outputDir,
   previous,
   nextFiles,
   nextSkills,
   prune,
-  dryRun,
   actions,
   warnings,
 }) {
   if (!previous) return;
   const nextSet = new Set(nextFiles);
+  const nextSkillSet = new Set(nextSkills);
   for (const rel of previous.files || []) {
-    if (!isSafeRel(rel) || nextSet.has(rel)) continue;
-    removePlannedPath(resolvedTarget, path.join(outputDir, fromPosix(rel)), dryRun, actions);
+    if (!isAllowedManifestFileRel(rel) || nextSet.has(rel)) continue;
+    const top = rel.split('/')[0];
+    if (!prune) {
+      if (rel === 'THIRD_PARTY_NOTICES.md' || rel === MANIFEST_FILENAME) continue;
+      if (!nextSkillSet.has(top)) continue;
+    }
+    recordUnlink(plan, actions, resolvedTarget, path.join(outputDir, fromPosix(rel)), {
+      bundleRoot: outputDir,
+    });
   }
+
+  for (const name of nextSkills) {
+    if (!isSafeSkillName(name)) continue;
+    plan.pruneDirs.push(path.join(outputDir, name));
+  }
+
   if (!prune) return;
 
-  const nextSkillSet = new Set(nextSkills);
-  const owned = new Set((previous.files || []).filter(isSafeRel));
+  const owned = new Set((previous.files || []).filter(isAllowedManifestFileRel));
   for (const name of previous.skills || []) {
     if (!isSafeSkillName(name) || nextSkillSet.has(name)) continue;
     const skillDir = path.join(outputDir, name);
@@ -710,12 +985,12 @@ function cleanupOwnedPaths({
       throw err;
     }
     if (ownStat.isSymbolicLink()) {
-      removePlannedPath(resolvedTarget, skillDir, dryRun, actions);
+      recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
       continue;
     }
     const leftovers = listFileRels(skillDir, outputDir).filter((rel) => !owned.has(rel) && !nextSet.has(rel));
     if (leftovers.length === 0) {
-      removePlannedPath(resolvedTarget, skillDir, dryRun, actions);
+      recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
     } else {
       warnings.push(
         `Prune left ${relativeToTarget(resolvedTarget, skillDir)} in place because it still contains files that are not owned by ds-workflow-kit.`,
@@ -725,9 +1000,9 @@ function cleanupOwnedPaths({
 }
 
 function syncSkillBundles({
+  plan,
   resolvedTarget,
   selectedPlatforms,
-  dryRun,
   kitRoot,
   upstreamDir,
   prune,
@@ -755,6 +1030,7 @@ function syncSkillBundles({
   const expectedSkillNames = skillSources.map((skill) => skill.name);
 
   for (const bundle of skillBundles) {
+    inspectContainedPath(resolvedTarget, bundle.outputDir, { allowFinalSymlink: false });
     const outputDirExisted = fs.existsSync(bundle.outputDir);
     const previous = outputDirExisted ? readManifest(resolvedTarget, bundle.outputDir) : null;
     if (prune && outputDirExisted && !previous) {
@@ -779,45 +1055,46 @@ function syncSkillBundles({
             raw = applySkillOverlay(raw, overlayContent);
           }
           const rendered = renderWithAdapters(raw, bundle.adapters, kitRoot);
-          writePlannedFile(resolvedTarget, destPath, rendered, dryRun, actions);
+          recordWrite(plan, actions, resolvedTarget, destPath, rendered, { bundleRoot: bundle.outputDir });
         } else {
           const buf = fs.readFileSync(file.fullPath);
-          writePlannedFile(resolvedTarget, destPath, buf, dryRun, actions);
+          recordWrite(plan, actions, resolvedTarget, destPath, buf, { bundleRoot: bundle.outputDir });
         }
         written.push(toPosix(path.join(skill.name, file.relativePath)));
       }
 
       if (skill.name === 'ds-workflow') {
         const destSopPath = path.join(destSkillDir, 'references', 'sop.md');
-        writePlannedFile(resolvedTarget, destSopPath, sopContent, dryRun, actions);
+        recordWrite(plan, actions, resolvedTarget, destSopPath, sopContent, { bundleRoot: bundle.outputDir });
         written.push('ds-workflow/references/sop.md');
       }
     }
 
     const noticesPath = path.join(bundle.outputDir, 'THIRD_PARTY_NOTICES.md');
-    writePlannedFile(resolvedTarget, noticesPath, notices, dryRun, actions);
+    recordWrite(plan, actions, resolvedTarget, noticesPath, notices, { bundleRoot: bundle.outputDir });
     written.push('THIRD_PARTY_NOTICES.md');
 
     const nextFiles = [...new Set([...written, MANIFEST_FILENAME])].sort();
     const nextSkills = [...expectedSkillNames].sort();
     const nextPlatforms = [...bundle.adapters].sort();
     cleanupOwnedPaths({
+      plan,
       resolvedTarget,
       outputDir: bundle.outputDir,
       previous,
       nextFiles,
       nextSkills,
       prune,
-      dryRun,
       actions,
       warnings,
     });
-    writePlannedFile(
+    recordWrite(
+      plan,
+      actions,
       resolvedTarget,
       path.join(bundle.outputDir, MANIFEST_FILENAME),
       renderManifest(nextPlatforms, nextSkills, nextFiles),
-      dryRun,
-      actions,
+      { bundleRoot: bundle.outputDir },
     );
   }
 
@@ -828,7 +1105,7 @@ function syncSkillBundles({
     const block = `${entryRuleBody}\n${notes.join('\n')}`;
     const agentsPath = path.join(resolvedTarget, 'AGENTS.md');
     const existing = readExistingTargetUtf8(resolvedTarget, agentsPath);
-    writePlannedFile(resolvedTarget, agentsPath, upsertMarkedSection(existing, block), dryRun, actions);
+    recordWrite(plan, actions, resolvedTarget, agentsPath, upsertMarkedSection(existing, block));
   }
 
   if (selectedPlatforms.includes('claude-code')) {
@@ -836,7 +1113,7 @@ function syncSkillBundles({
     const block = `${entryRuleBody}\n${note}`;
     const claudePath = path.join(resolvedTarget, 'CLAUDE.md');
     const existing = readExistingTargetUtf8(resolvedTarget, claudePath);
-    writePlannedFile(resolvedTarget, claudePath, upsertMarkedSection(existing, block), dryRun, actions);
+    recordWrite(plan, actions, resolvedTarget, claudePath, upsertMarkedSection(existing, block));
   }
 
   if (selectedPlatforms.includes('cursor')) {
@@ -844,16 +1121,16 @@ function syncSkillBundles({
     const note = readUtf8(path.join(kitRoot, 'adapters', 'cursor', 'entry-note.md')).trim();
     const cursorRuleContent = `${frontmatter}\n\n${entryRuleBody}\n${note}\n`;
     const cursorRulePath = path.join(resolvedTarget, '.cursor', 'rules', 'ds-workflow.mdc');
-    writePlannedFile(resolvedTarget, cursorRulePath, cursorRuleContent, dryRun, actions);
+    recordWrite(plan, actions, resolvedTarget, cursorRulePath, cursorRuleContent);
   }
 
   return { skillNames: expectedSkillNames };
 }
 
 function uninstallWorkflowKit({
+  plan,
   resolvedTarget,
   selectedPlatforms,
-  dryRun,
   kitRoot,
   upstreamDir,
   actions,
@@ -861,6 +1138,7 @@ function uninstallWorkflowKit({
 }) {
   const skillSources = discoverSkillSources(kitRoot, upstreamDir);
   const skillNames = skillSources.map((skill) => skill.name);
+  const knownOwnedRels = collectKnownOwnedRels(skillSources);
   const removingShared = selectedPlatforms.filter((platform) => SHARED_AGENTS_PLATFORMS.includes(platform));
 
   if (removingShared.length > 0) {
@@ -869,60 +1147,112 @@ function uninstallWorkflowKit({
     const manifest = outputDirExisted ? readManifest(resolvedTarget, outputDir) : null;
     const installed = (manifest?.platforms || []).filter((platform) => SHARED_AGENTS_PLATFORMS.includes(platform));
     const remaining = installed.filter((platform) => !removingShared.includes(platform));
+    const actuallyRemoving = removingShared.filter((platform) => installed.includes(platform));
 
-    if (remaining.length > 0) {
-      const resync = syncWorkflowKit({
+    if (manifest && actuallyRemoving.length === 0) {
+      // No-op: requested shared platform is not installed (do not resync a sibling).
+    } else if (remaining.length > 0) {
+      syncWorkflowKit({
         targetDir: resolvedTarget,
         platforms: remaining,
-        dryRun,
+        dryRun: true,
         updateGitignore: false,
         upstreamDir,
         kitRoot,
         prune: false,
         uninstall: false,
         replaceSharedPlatforms: true,
+        plan,
+        actions,
+        warnings,
+        deferApply: true,
       });
-      actions.push(...resync.actions);
-      warnings.push(...(resync.warnings || []));
     } else {
       if (!manifest && outputDirExisted && removingShared.length < SHARED_AGENTS_PLATFORMS.length) {
         warnings.push(
           `No ${MANIFEST_FILENAME} in .agents/skills; cannot tell whether another shared platform remains. Removed known kit-owned entries and left unrelated skill directories in place.`,
         );
       }
-      removeKitOwnedEntries(resolvedTarget, outputDir, manifest, skillNames, dryRun, actions, warnings);
-      stripEntryFile(resolvedTarget, path.join(resolvedTarget, 'AGENTS.md'), dryRun, actions);
+      removeKitOwnedEntries(
+        plan,
+        resolvedTarget,
+        outputDir,
+        manifest,
+        skillNames,
+        knownOwnedRels,
+        actions,
+        warnings,
+      );
+      stripEntryFile(plan, resolvedTarget, path.join(resolvedTarget, 'AGENTS.md'), actions);
     }
   }
 
   if (selectedPlatforms.includes('claude-code')) {
     const outputDir = path.join(resolvedTarget, '.claude', 'skills');
     const manifest = fs.existsSync(outputDir) ? readManifest(resolvedTarget, outputDir) : null;
-    removeKitOwnedEntries(resolvedTarget, outputDir, manifest, skillNames, dryRun, actions, warnings);
-    stripEntryFile(resolvedTarget, path.join(resolvedTarget, 'CLAUDE.md'), dryRun, actions);
+    removeKitOwnedEntries(
+      plan,
+      resolvedTarget,
+      outputDir,
+      manifest,
+      skillNames,
+      knownOwnedRels,
+      actions,
+      warnings,
+    );
+    stripEntryFile(plan, resolvedTarget, path.join(resolvedTarget, 'CLAUDE.md'), actions);
   }
 
   if (selectedPlatforms.includes('cursor')) {
     const outputDir = path.join(resolvedTarget, '.cursor', 'skills');
     const manifest = fs.existsSync(outputDir) ? readManifest(resolvedTarget, outputDir) : null;
-    removeKitOwnedEntries(resolvedTarget, outputDir, manifest, skillNames, dryRun, actions, warnings);
-    removePlannedPath(
+    removeKitOwnedEntries(
+      plan,
       resolvedTarget,
-      path.join(resolvedTarget, '.cursor', 'rules', 'ds-workflow.mdc'),
-      dryRun,
+      outputDir,
+      manifest,
+      skillNames,
+      knownOwnedRels,
       actions,
+      warnings,
     );
+    recordUnlink(plan, actions, resolvedTarget, path.join(resolvedTarget, '.cursor', 'rules', 'ds-workflow.mdc'));
   }
 
   return {
     targetDir: resolvedTarget,
     platforms: selectedPlatforms,
     skills: skillNames,
-    dryRun,
     uninstalled: true,
     warnings,
     actions,
   };
+}
+
+function assertTargetDirectory(resolvedTarget) {
+  let st;
+  try {
+    st = fs.lstatSync(resolvedTarget);
+  } catch (err) {
+    if (err.code === 'ENOENT') return;
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    let real;
+    try {
+      real = fs.realpathSync(resolvedTarget);
+    } catch (err) {
+      throw new Error(`Target path is not a usable directory: ${resolvedTarget} (${err.message})`);
+    }
+    const realStat = fs.statSync(real);
+    if (!realStat.isDirectory()) {
+      throw new Error(`Target path is a file, not a directory: ${resolvedTarget}`);
+    }
+    return;
+  }
+  if (st.isFile() || !st.isDirectory()) {
+    throw new Error(`Target path is a file, not a directory: ${resolvedTarget}`);
+  }
 }
 
 export function syncWorkflowKit({
@@ -935,7 +1265,11 @@ export function syncWorkflowKit({
   prune = false,
   uninstall = false,
   replaceSharedPlatforms = false,
-}) {
+  plan: existingPlan = null,
+  actions: existingActions = null,
+  warnings: existingWarnings = null,
+  deferApply = false,
+} = {}) {
   if (!targetDir) {
     throw new Error('targetDir is required.');
   }
@@ -944,26 +1278,30 @@ export function syncWorkflowKit({
   }
 
   const resolvedTarget = path.resolve(targetDir);
+  assertTargetDirectory(resolvedTarget);
   const selectedPlatforms = normalizePlatforms(platforms);
-  const actions = [];
-  const warnings = [];
+  const actions = existingActions || [];
+  const warnings = existingWarnings || [];
+  const plan = existingPlan || createMutationPlan();
 
   if (uninstall) {
-    return uninstallWorkflowKit({
+    const result = uninstallWorkflowKit({
+      plan,
       resolvedTarget,
       selectedPlatforms,
-      dryRun,
       kitRoot,
       upstreamDir,
       actions,
       warnings,
     });
+    if (!deferApply) applyPlan(plan, dryRun);
+    return { ...result, dryRun };
   }
 
   const { skillNames } = syncSkillBundles({
+    plan,
     resolvedTarget,
     selectedPlatforms,
-    dryRun,
     kitRoot,
     upstreamDir,
     prune,
@@ -977,12 +1315,14 @@ export function syncWorkflowKit({
     const existing = readExistingTargetUtf8(resolvedTarget, gitignorePath);
     const { changed, content, warning } = ensureGitignoreEntry(existing, '.workflow/');
     if (changed) {
-      writePlannedFile(resolvedTarget, gitignorePath, content, dryRun, actions);
+      recordWrite(plan, actions, resolvedTarget, gitignorePath, content);
     } else {
       actions.push({ path: gitignorePath, status: 'unchanged' });
     }
     if (warning) warnings.push(warning);
   }
+
+  if (!deferApply) applyPlan(plan, dryRun);
 
   return {
     targetDir: resolvedTarget,
@@ -1003,6 +1343,7 @@ Options:
   --platforms, -p <list>      Comma-separated platforms:
                               claude-code, codex, antigravity, cursor
                               (aliases: claude, agy; default: all).
+                              Repeatable: -p claude -p cursor.
                               Syncing codex or antigravity keeps the other
                               shared platform already recorded in the manifest.
   --upstream <dir>            Optional path to a local mattpocock/skills clone
@@ -1025,11 +1366,20 @@ Options:
 `);
 }
 
+function platformsFromCli(values) {
+  if (values.platforms === undefined) return ALL_PLATFORMS;
+  const raw = Array.isArray(values.platforms) ? values.platforms : [values.platforms];
+  if (raw.length === 0 || raw.every((item) => String(item).trim() === '')) {
+    throw new Error('--platforms must not be empty.');
+  }
+  return raw;
+}
+
 function runCli() {
   const { values } = parseArgs({
     options: {
       target: { type: 'string', short: 't' },
-      platforms: { type: 'string', short: 'p' },
+      platforms: { type: 'string', short: 'p', multiple: true },
       upstream: { type: 'string' },
       'dry-run': { type: 'boolean', default: false },
       'no-gitignore': { type: 'boolean', default: false },
@@ -1051,9 +1401,13 @@ function runCli() {
     process.exit(1);
   }
 
+  if (values.upstream !== undefined && String(values.upstream).trim() === '') {
+    throw new Error('--upstream must not be empty.');
+  }
+
   const result = syncWorkflowKit({
     targetDir: values.target,
-    platforms: values.platforms ? values.platforms.split(',') : ALL_PLATFORMS,
+    platforms: platformsFromCli(values),
     upstreamDir: values.upstream || null,
     dryRun: values['dry-run'],
     updateGitignore: !values['no-gitignore'],
@@ -1079,7 +1433,24 @@ function runCli() {
   );
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  let invoked;
+  let self;
+  try {
+    invoked = fs.realpathSync(process.argv[1]);
+    self = fs.realpathSync(__filename);
+  } catch {
+    invoked = path.resolve(process.argv[1]);
+    self = __filename;
+  }
+  if (process.platform === 'win32') {
+    return invoked.toLowerCase() === self.toLowerCase();
+  }
+  return invoked === self;
+}
+
+if (isMainModule()) {
   try {
     runCli();
   } catch (error) {

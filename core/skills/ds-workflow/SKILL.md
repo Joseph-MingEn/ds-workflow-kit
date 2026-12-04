@@ -17,17 +17,21 @@ description: >-
    - **Lab / HW（小作業）**：單題或單一資料結構實作（如 Linked List、Stack/Queue、BST/AVL/RB-Tree、Heap、Hash Table、Graph 演算法等）。
    - **Project（專題 / 大作業）**：多資料結構整合、系統或演算法／模型架構設計、多方案效能基準比較、或多人分組專題。
 2. **確認協作模式**：預設為**個人作業**；若使用者提及分組或組員，記錄「分組模式」，Stage 5 報告自動展開分組分工區塊。
-3. **初始化輕量紀錄檔**：在 `.workflow/<task-slug>/` 建立 [journal-template.md](./references/journal-template.md) 對應的 `journal.md`（若為 Project，另於 Stage 2 建立 `design.md`）。`.workflow/` 不入 Git 版控。
+3. **初始化輕量紀錄檔**：
+   - **`<task-slug>` 慣例**：若目前作業已有 `.workflow/<slug>/` 資料夾就沿用；否則建立短 kebab-case slug（例如 `hw2-avl-tree`）。
+   - 缺少 `journal.md` 時，從 [journal-template.md](./references/journal-template.md) 初始化。
+   - 若為 Project，另於 Stage 2 建立 `design.md`。`.workflow/` 不入 Git 版控。
+   - 若作業資料夾沒有 `.git/`，不要對 `git rev-parse` 失敗而中斷，也**不要**擅自 `git init`。
 
 ## 六階段技能調度與交接
 
 | 階段 | 調度技能 / 清單 | 交接重點與關卡 |
 |---|---|---|
-| **1. Clarify** | Lab：3–5 點快速確認；Project：讀 `../grill-me/SKILL.md`（或 `../grilling/SKILL.md`） | 確認題目規格、I/O 格式、輸入規模 $N$、時間／空間限制、**禁止使用的內建函式庫**、以及報告指定檔名（預設 `REPORT.md`） |
+| **1. Clarify** | 讀 [`../grilling/SKILL.md`](../grilling/SKILL.md)（`grill-me` 是使用者 slash alias，編排請走 `grilling`） | 確認題目規格、I/O 格式、輸入規模 $N$、時間／空間限制、**禁止使用的內建函式庫**、個人或分組、以及報告指定檔名（預設 `REPORT.md`）。**Lab 若 Stage 1 沒有歧義，直接進入 Stage 2**，不必為問而問 |
 | **2. Design** | 讀 `../ds-design/SKILL.md` | **必停確認點**：對齊資料模型與架構、資料結構選型與替代方案比較、時間／空間複雜度推導、邊界測試計畫；同步記錄選型決策進 `journal.md` |
-| **3. Implement & Test** | 先走 [implement-checklist.md](./references/implement-checklist.md) → 依需要搭配 `../tdd/SKILL.md`、`../diagnosing-bugs/SKILL.md`；遇到 TLE/MLE 或專題壓測時參考 [perf-tuning.md](./references/perf-tuning.md) | 輕量 Git 檢查＋小步 commit；編譯／測試／邊界／記憶體全過；**隨手將踩坑、除錯根因與「本人決策 vs. AI 協助」補進 `journal.md`** |
+| **3. Implement & Test** | 先走 [implement-checklist.md](./references/implement-checklist.md) → 依需要搭配 `../tdd/SKILL.md`、`../diagnosing-bugs/SKILL.md`；遇到 TLE/MLE 或專題壓測時參考 [perf-tuning.md](./references/perf-tuning.md) | 輕量 Git 檢查＋小步 commit（無 Git 則略過 git 指令）；編譯／測試／邊界／記憶體全過；**隨手將踩坑、除錯根因與「本人決策 vs. AI 協助」補進 `journal.md`** |
 | **4. Review & Verify** | 讀 `../code-review/SKILL.md`（含 Governance Overlay） | 雙軸審查（程式品質／記憶體／邊界安全 + 題目規格與**實作複雜度核對**）＋驗收證據表；Blocker 全修並重檢（上限 3 輪） |
-| **5. Report** | 讀 `../ds-report/SKILL.md` | 根據程式碼、`journal.md`、`git log` 產出繁中 PDF 友善 `REPORT.md`；**強制停下請使用者核實「個人貢獻與 AI 協作說明」段落**；對話中附 2–3 題口試／Demo 自檢問答 |
+| **5. Report** | 讀 `../ds-report/SKILL.md` | 根據程式碼、`journal.md`、（若有）`git log` 產出繁中 PDF 友善 `REPORT.md`；**強制停下請使用者核實 Section 5「個人貢獻與 AI 協作說明」與 Section 6「實作心得」**，並確認 `<姓名 / 學號>` 與零剩餘 `<...>` 占位符；對話中附 2–3 題口試／Demo 自檢問答 |
 | **6. Retro（可選）** | 對話內簡短回顧 | 3–5 行快速整理：本次最大卡點、資料結構或除錯收穫、AI 協作下次怎麼做更順 |
 
 ## 如何讀取下游 skill（不要只靠 Skill tool）
@@ -37,6 +41,6 @@ description: >-
 - 改用檔案讀取工具直接讀取同層 `../<skill-name>/SKILL.md`，再依該文件執行。
 
 ## 風險確認與回退原則
-- **只在關鍵點停下**：題目歧義／禁用限制不明、Stage 2 資料結構選型與複雜度確認、破壞性操作、Stage 4 連續 3 輪失敗、以及 Stage 5 個人貢獻與 AI 協作核實。其餘可逆開發自主推進。
+- **只在關鍵點停下**：題目歧義／禁用限制不明、Stage 2 資料結構選型與複雜度確認、破壞性操作、Stage 4 連續 3 輪失敗、以及 Stage 5 個人貢獻、AI 協作與實作心得核實。其餘可逆開發自主推進。
 - **回退定位**：Bug / 邊界 / 記憶體 / 隱性複雜度問題 → 回 Stage 3（並補記進 `journal.md`）；資料結構本身不符複雜度目標 → 回 Stage 2；題目理解錯誤 → 回 Stage 1。
 - **持續更新 `journal.md`**：不要等到 Stage 5 才憑空回憶。每次解掉一個卡關 Bug、改變一次設計、或使用者親自修正／決定一個方案時，順手在 `journal.md` 補上 2–3 行即可。

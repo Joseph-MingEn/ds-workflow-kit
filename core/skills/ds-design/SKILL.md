@@ -10,11 +10,12 @@ description: >-
 
 # Stage 2: Data Structures Design（資料結構選型、架構與複雜度設計）
 
-在動手寫任何核心程式碼之前，先釐清「用什麼模型與架構」、「為什麼選這個資料結構」、「時間／空間複雜度到底是多少」，並與使用者對齊確認，避免寫完才發現複雜度超標或不懂自己在寫什麼。
+在動手寫任何核心程式碼之前，先釐清「用什麼模型與架構」、「為什麼用這個資料結構」、「時間／空間複雜度到底是多少」，並與使用者對齊確認，避免寫完才發現複雜度超標或不懂自己在寫什麼。
 
 ## 執行深度（依任務分級）
 - **Lab / HW（小作業）**：在對話中輸出精簡版設計摘要（涵蓋下方 1–4 項核心要點），使用者確認後把關鍵選型理由記進 `.workflow/<task-slug>/journal.md` 即可進 Stage 3。
 - **Project（專題 / 大作業）**：依照 [design-template.md](./references/design-template.md) 寫入 `.workflow/<task-slug>/design.md`，並同步重點到 `journal.md`。
+- **`<task-slug>` 慣例**：若目前作業已有 `.workflow/<slug>/` 資料夾就沿用；否則建立短 kebab-case slug（例如 `hw2-avl-tree`）。缺少 `journal.md` 時，從 [`../ds-workflow/references/journal-template.md`](../ds-workflow/references/journal-template.md) 初始化。
 
 ## 必須涵蓋的四個設計要素
 
@@ -26,6 +27,10 @@ description: >-
 ### 2. 資料結構選型理由與替代方案比較（為什麼用它？）
 - 列出**至少 2–3 個候選方案**（包含最直覺的暴力解或常見替代結構，例如 Array vs. Linked List、Hash Table vs. Balanced BST、Binary Heap vs. Sorted Array）。
 - 依題目特性（操作比例：查詢 vs. 插入 vs. 刪除 vs. 範圍查詢、是否需排序、記憶體限制、禁用函式庫規則）比較優劣，明確寫出**選擇理由**與**可接受的取捨**。
+- **作業指定資料結構時**：若題目已強制手刻特定結構（例如手刻 AVL Tree），仍須**簡短對照**常見替代方案（為什麼作業要你手刻、內建 `std::map` 差在哪），然後把重點放在**該結構內部實作取捨**，例如：
+  - AVL：以高度 vs. 平衡因子維護、parent pointer vs. 遞迴回傳更新、單旋／雙旋觸發條件。
+  - Hash Table：開位址 vs. 分離鏈結、負載因子與 rehash 策略、tombstone 處理。
+  - Heap / 樹：陣列表示 vs. 連結表示、0-based vs. 1-based indexing。
 
 ### 3. 時間與空間複雜度推導（含陷阱盤點）
 - 對每個核心操作列出 **Best / Average / Worst（及適用時的 Amortized）時間複雜度**，並用 1–2 句說清楚推導根據（例如樹高 $O(\log n)$、倍增擴容均攤 $O(1)$）。
