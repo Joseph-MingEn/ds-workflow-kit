@@ -1,0 +1,76 @@
+# 資料結構課程開發工作流 SOP（Single Source of Truth）
+
+這份文件定義專為**資料結構（Data Structures）課程作業與專題**設計的精簡 6 階段開發工作流。它改編自 `dev-workflow-kit`，移除企業級 PR 與繁重的多模組流程，聚焦在**資料結構選型、時間／空間複雜度驗證、邊界與記憶體安全、實戰除錯紀錄，以及可直接繳交的課程報告（含個人貢獻與 AI 協作說明）**，並支援 Claude Code、Codex、Antigravity、Cursor 四平台。
+
+---
+
+## 1. 總覽流程（6 階段、無 PR）
+
+```text
+1. Clarify            (Lab 快速確認 / Project 用 grill-me 或 grilling)
+2. Design             (ds-design：資料模型與架構、選型理由、時間／空間複雜度、測資規劃)
+3. Implement & Test   (implement-checklist + tdd + diagnosing-bugs + 即時記錄 journal.md)
+4. Review & Verify    (code-review 雙軸審查＋複雜度與題目規格驗收，最多 3 輪)
+5. Report             (ds-report：產出 REPORT.md ＋ 人工核實個人貢獻與 AI 協作 ＋ 口試自檢)
+6. Retro（可選）       (3–5 行快速覆盤：卡點、AI 協作心得、下次作業調整)
+```
+
+### 回退與停止規則
+- **Stage 4（Review & Verify）失敗**：
+  - 程式 Bug、邊界錯誤、記憶體問題、隱性複雜度退化 → 回到 **Stage 3（Implement & Test）** 修正，並順手補記到 `journal.md`。
+  - 資料結構選型無法滿足複雜度上限 → 回到 **Stage 2（Design）** 重新選型。
+  - 題目條件理解錯誤或有未確認的禁止函式庫限制 → 回到 **Stage 1（Clarify）**。
+- **最多 3 輪上限**：Review & Verify 若連續 **3 輪**仍未通過，或實作者與 reviewer 存在設計分歧，**強制停下**交由使用者裁決。
+
+---
+
+## 2. 兩級任務分級（Lab / HW vs. Project）
+
+AI 啟動工作流時先判定任務分級並簡述理由；使用者可隨時調整。
+
+| 分級 | 適用情境 | 各階段執行深度 | 過程檔存放 |
+|---|---|---|---|
+| **Lab / HW（小作業）** | 每週程式作業、單一資料結構實作（Linked List、BST、AVL、Heap、Hash Table、Graph 等）、OJ 題 | 1. 簡短確認題目與禁用函式庫 → 2. 精簡 `ds-design`（留對話或簡短筆記，**必確認選型理由與複雜度**）→ 3. 實作＋邊界測試＋記 `journal.md` → 4. 精簡 `code-review`（含規格與複雜度核對）→ 5. 產出 `REPORT.md` → 6. 可選 3 行覆盤 | 僅維護 `.workflow/<task-slug>/journal.md` |
+| **Project（專題 / 大作業）** | 期中／期末專題、多資料結構整合、含演算法／模型架構或效能基準比較 | 1. 完整 `grill-me` 釐清需求與範圍 → 2. 完整 `ds-design`（寫入 `.workflow/<task-slug>/design.md`）→ 3. 拆步實作 + `tdd` + 效能/壓測 + `journal.md` → 4. 雙軸獨立 `code-review` + 完整驗收證據表 → 5. 完整 `REPORT.md`（含架構圖、比較實驗、個人／分組貢獻與 AI 協作）→ 6. 簡短覆盤 | `.workflow/<task-slug>/design.md` 與 `journal.md` |
+
+> **不可省略底線**：即使是最小的小作業，也不可省略 **（1）資料結構選型理由與複雜度確認、（2）邊界測試與實作自檢、（3）對照題目與複雜度的 Review & Verify、（4）個人貢獻與 AI 協作的人工核實關卡**。
+>
+> **上游正文衝突**：同步後的 skill 在 frontmatter 之後插入 Workflow Governance overlay。若上游指示（例如 `/setup-matt-pocock-skills`、`.scratch/`、PR 描述等）與 overlay 衝突，**以 overlay 為準**。
+
+---
+
+## 3. 人工確認點（Human Checkpoints）
+
+一般可逆工作自主推進，僅在以下情況停下確認：
+1. **題目規格歧義或限制不明**（輸入規模 $N$、時間／空間限制、是否禁止使用特定內建容器如 `std::map` / `heapq` / `TreeMap`）。
+2. **資料結構選型與複雜度對齊（Stage 2 必停）**：動手寫核心程式前，簡要對齊「為什麼用這個結構、備選方案為何不選、時間／空間複雜度」，確保學習者真正理解。
+3. **不可逆或破壞性操作**（大量覆寫既有檔案、破壞性 git 指令）。
+4. **回退達 3 輪上限**（Stage 4 連續 3 輪未通過，或與獨立 reviewer 有意見分歧）。
+5. **個人貢獻與 AI 協作核實（Stage 5 必停）**：`REPORT.md` 定稿前，**必須由使用者親自核對「個人貢獻與 AI 協作說明」段落**，嚴禁 AI 捏造使用者的貢獻或漏記實際使用的模型與輔助範圍。
+
+---
+
+## 4. 輕量 Git 與檔案存放策略（無 PR）
+
+1. **不強制開分支、不需要 PR**：可直接在作業 repo 的 `main`（或作業指定分支）開發。
+2. **輕量 Git 紀律**：
+   - 開始前先看 `git status`，避免把無關檔案或編譯產物混入。
+   - 完成關鍵里程碑（例如「完成基礎結構」「修復刪除節點指標錯亂」「通過壓力測試」）時做**小步 commit**，commit 紀錄可以直接作為 Stage 5「遇到的問題與解法」與「個人貢獻」的客觀依據。
+3. **過程檔與正式交付物分流**：
+   - **過程檔**放 `.workflow/<task-slug>/`（自動加入 `.gitignore`，不汙染作業 repo）：
+     - `journal.md`（Lab 與 Project 皆用）：隨手紀錄設計決策、踩坑與解法、個人 vs. AI 協作事件。
+     - `design.md`（Project 選用）：完整資料結構設計、架構圖、替代方案比較與測資計畫。
+   - **正式交付物**正常入版控：程式碼、測試、以及根目錄的 **`REPORT.md`**（若該作業指定寫在 `README.md` 或其他檔名，優先沿用作業規定）。
+
+---
+
+## 5. 六階段完成條件一覽
+
+| 階段 | 核心技能 | 完成條件（Gate） |
+|---|---|---|
+| **1. Clarify** | `grill-me` / `grilling`（Lab 可快速清單確認） | 題目目標、輸入輸出格式、資料規模、禁用函式庫與邊界條件皆已明確 |
+| **2. Design** | `ds-design` | 資料模型與架構清楚、完成資料結構比較與選擇理由、推導出時間／空間複雜度並與使用者對齊 |
+| **3. Implement & Test** | `implement-checklist` + `tdd` + `diagnosing-bugs` | 程式碼可編譯執行、功能與邊界測試全過（C/C++ 通過警告與記憶體檢查）、關鍵過程已寫入 `journal.md` |
+| **4. Review & Verify** | `code-review`（含複雜度與規格驗收） | 雙軸審查完成、實作複雜度確實符合宣稱 Big-O、Blocker 全修（上限 3 輪）、附驗收證據表 |
+| **5. Report** | `ds-report` | 產出 PDF 友善繁中 `REPORT.md`（做法與架構、選型理由、複雜度、問題與解法、個人貢獻與 AI 協作）、使用者已核實貢獻段落、附 2–3 題口試自檢 |
+| **6. Retro（可選）** | 對話快速回顧 | 3–5 行總結本次卡點與下次作業協作改進點 |

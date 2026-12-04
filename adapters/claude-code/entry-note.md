@@ -1,0 +1,1 @@
+- **Claude Code Skills 位置**：`.claude/skills/`（總控 `ds-workflow`、設計 `ds-design`、報告 `ds-report` 與精選工程技能 `grill-me` / `grilling` / `tdd` / `diagnosing-bugs` / `code-review`）。
