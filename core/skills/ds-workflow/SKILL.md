@@ -31,7 +31,7 @@ description: >-
 | **2. Design** | 讀 `../ds-design/SKILL.md` | **必停確認點**：對齊資料模型與架構、資料結構選型與替代方案比較、時間／空間複雜度推導、邊界測試計畫；同步記錄選型決策進 `journal.md` |
 | **3. Implement & Test** | 先走 [implement-checklist.md](./references/implement-checklist.md) → 依需要搭配 `../tdd/SKILL.md`、`../diagnosing-bugs/SKILL.md`；遇到 TLE/MLE 或專題壓測時參考 [perf-tuning.md](./references/perf-tuning.md) | 輕量 Git 檢查＋小步 commit（無 Git 則略過 git 指令）；編譯／測試／邊界／記憶體全過；**隨手將踩坑、除錯根因與「本人決策 vs. AI 協助」補進 `journal.md`** |
 | **4. Review & Verify** | 讀 `../code-review/SKILL.md`（含 Governance Overlay） | 雙軸審查（程式品質／記憶體／邊界安全 + 題目規格與**實作複雜度核對**）＋驗收證據表；Blocker 全修並重檢（上限 3 輪） |
-| **5. Report** | 讀 `../ds-report/SKILL.md` | 根據程式碼、`journal.md`、（若有）`git log` 產出繁中 PDF 友善 `REPORT.md`；**強制停下請使用者核實 Section 5「個人貢獻與 AI 協作說明」與 Section 6「實作心得」**，並確認 `<姓名 / 學號>` 與零剩餘 `<...>` 占位符；對話中附 2–3 題口試／Demo 自檢問答 |
+| **5. Report** | 讀 `../ds-report/SKILL.md` | 根據程式碼、`journal.md`、（若有）`git log` 產出繁中 PDF 友善 `REPORT.md`；**強制停下請使用者核實 Section 5「個人貢獻與 AI 協作說明」與 Section 6「實作心得」**（第 4 節若仍有未解 `[待本人補充...]` 一併列出），並確認 `<姓名 / 學號>` 與零剩餘 `<...>`、`[待本人補充...]` 占位符；對話中附 2–3 題口試／Demo 自檢問答 |
 | **6. Retro（可選）** | 對話內簡短回顧 | 3–5 行快速整理：本次最大卡點、資料結構或除錯收穫、AI 協作下次怎麼做更順 |
 
 ## 如何讀取下游 skill（不要只靠 Skill tool）

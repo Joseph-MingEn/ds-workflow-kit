@@ -105,7 +105,15 @@ function isSafeRel(rel) {
 }
 
 function isSafeSkillName(name) {
-  return typeof name === 'string' && name.length > 0 && !name.includes('/') && !name.includes('\\') && name !== '.' && name !== '..';
+  return (
+    typeof name === 'string' &&
+    name.length > 0 &&
+    !name.includes('/') &&
+    !name.includes('\\') &&
+    !name.includes('\0') &&
+    name !== '.' &&
+    name !== '..'
+  );
 }
 
 function isAllowedManifestFileRel(rel) {
@@ -126,32 +134,39 @@ function detectNewline(content) {
   return content.includes('\r\n') ? '\r\n' : '\n';
 }
 
+function normalizeNewlines(text, nl) {
+  return String(text).replace(/\r\n|\n|\r/g, nl);
+}
+
 function endsWithBlankLine(content) {
   return content.endsWith('\n\n') || content.endsWith('\r\n\r\n');
 }
 
-function markerIndexes(content, marker) {
-  const indexes = [];
-  let from = 0;
-  while (from <= content.length) {
-    const idx = content.indexOf(marker, from);
-    if (idx === -1) break;
-    indexes.push(idx);
-    from = idx + marker.length;
+const START_MARKER_LINE_RE = /^[ \t]*<!-- ds-workflow-kit:start -->[ \t]*$/gm;
+const END_MARKER_LINE_RE = /^[ \t]*<!-- ds-workflow-kit:end -->[ \t]*$/gm;
+
+function collectMarkerMatches(content, source) {
+  const matches = [];
+  const matcher = new RegExp(source, 'gm');
+  let match;
+  while ((match = matcher.exec(content)) !== null) {
+    matches.push({ index: match.index, length: match[0].length });
   }
-  return indexes;
+  return matches;
 }
 
 function inspectMarkers(content) {
-  const starts = markerIndexes(content, START_MARKER);
-  const ends = markerIndexes(content, END_MARKER);
+  const starts = collectMarkerMatches(content, START_MARKER_LINE_RE.source);
+  const ends = collectMarkerMatches(content, END_MARKER_LINE_RE.source);
   if (starts.length > 1 || ends.length > 1) {
     throw new Error(
       `Malformed ds-workflow-kit markers detected (duplicate ${START_MARKER} or ${END_MARKER}).`,
     );
   }
-  const startIdx = starts.length === 1 ? starts[0] : -1;
-  const endIdx = ends.length === 1 ? ends[0] : -1;
+  const startIdx = starts.length === 1 ? starts[0].index : -1;
+  const endIdx = ends.length === 1 ? ends[0].index : -1;
+  const startLen = starts.length === 1 ? starts[0].length : 0;
+  const endLen = ends.length === 1 ? ends[0].length : 0;
   if ((startIdx !== -1 && endIdx === -1) || (startIdx === -1 && endIdx !== -1)) {
     throw new Error(
       `Malformed ds-workflow-kit markers detected (found only one of ${START_MARKER} / ${END_MARKER}).`,
@@ -160,7 +175,115 @@ function inspectMarkers(content) {
   if (startIdx !== -1 && endIdx < startIdx) {
     throw new Error('Malformed ds-workflow-kit markers detected (end marker precedes start marker).');
   }
-  return { startIdx, endIdx };
+  return { startIdx, endIdx, startLen, endLen };
+}
+
+function flipAsciiCase(value) {
+  return String(value).replace(/[A-Za-z]/g, (ch) =>
+    ch === ch.toLowerCase() ? ch.toUpperCase() : ch.toLowerCase(),
+  );
+}
+
+function isCaseInsensitiveFs(dir) {
+  if (process.platform === 'win32') return true;
+  let current = path.resolve(dir);
+  for (;;) {
+    let st;
+    try {
+      st = fs.lstatSync(current);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+      const parent = path.dirname(current);
+      if (parent === current) return process.platform === 'darwin';
+      current = parent;
+      continue;
+    }
+    const parent = path.dirname(current);
+    const base = path.basename(current);
+    const flipped = flipAsciiCase(base);
+    if (flipped !== base && parent !== current) {
+      try {
+        const other = fs.lstatSync(path.join(parent, flipped));
+        return other.dev === st.dev && other.ino === st.ino;
+      } catch {
+        return false;
+      }
+    }
+    if (parent === current) return process.platform === 'darwin';
+    current = parent;
+  }
+}
+
+function fsPathKey(absPath, caseInsensitive) {
+  const resolved = path.resolve(absPath);
+  return caseInsensitive ? resolved.toLowerCase() : resolved;
+}
+
+function relPathKey(rel, caseInsensitive) {
+  return caseInsensitive ? String(rel).toLowerCase() : String(rel);
+}
+
+function skillNameInSet(name, set, caseInsensitive) {
+  return set.has(relPathKey(name, caseInsensitive));
+}
+
+function namedSetHas(set, name, caseInsensitive) {
+  if (set.has(name)) return true;
+  if (!caseInsensitive) return false;
+  const key = String(name).toLowerCase();
+  for (const item of set) {
+    if (String(item).toLowerCase() === key) return true;
+  }
+  return false;
+}
+
+function detectCaseRenameFrom(targetPath) {
+  const dir = path.dirname(targetPath);
+  const want = path.basename(targetPath);
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return null;
+  }
+  const actual = names.find((name) => name !== want && name.toLowerCase() === want.toLowerCase());
+  if (!actual) return null;
+  const actualPath = path.join(dir, actual);
+  try {
+    const actualStat = fs.lstatSync(actualPath);
+    const wantStat = fs.lstatSync(targetPath);
+    if (actualStat.dev === wantStat.dev && actualStat.ino === wantStat.ino) return actualPath;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function writesOverlapPath(writes, candidatePath, caseInsensitive) {
+  const candidateKey = fsPathKey(candidatePath, caseInsensitive);
+  const sep = path.sep;
+  for (const item of writes) {
+    const writeKey = fsPathKey(item.path, caseInsensitive);
+    if (
+      writeKey === candidateKey ||
+      writeKey.startsWith(`${candidateKey}${sep}`) ||
+      candidateKey.startsWith(`${writeKey}${sep}`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripUnescapedTrailingSpaces(line) {
+  let end = line.length;
+  while (end > 0 && line[end - 1] === ' ') {
+    let backslashes = 0;
+    for (let i = end - 2; i >= 0 && line[i] === '\\'; i -= 1) backslashes += 1;
+    if (backslashes % 2 === 1) break;
+    end -= 1;
+  }
+  return line.slice(0, end);
 }
 
 // Realpath the deepest existing ancestor so symlink parents (macOS /tmp -> /private/tmp)
@@ -183,7 +306,7 @@ function canonicalizeExistingRoot(root) {
   }
 }
 
-function walkTargetPath(resolvedRoot, targetPath) {
+function walkTargetPath(resolvedRoot, targetPath, { allowFinalSymlink = false } = {}) {
   const root = path.resolve(resolvedRoot);
   const canonicalRoot = canonicalizeExistingRoot(root);
   const abs = path.resolve(targetPath);
@@ -222,6 +345,24 @@ function walkTargetPath(resolvedRoot, targetPath) {
       if (!isLast) {
         throw new Error(`Refusing to follow intermediate symlink "${next}".`);
       }
+      if (allowFinalSymlink) {
+        let real = null;
+        try {
+          real = fs.realpathSync(next);
+        } catch (err) {
+          if (
+            err.code === 'ENOENT' ||
+            err.code === 'ELOOP' ||
+            err.code === 'ENOTDIR' ||
+            err.code === 'EACCES'
+          ) {
+            return { missing: false, finalSymlink: true, escapes: false, dangling: true };
+          }
+          throw new Error(`Refusing to follow symlink "${next}": ${err.message}`);
+        }
+        const escapes = pathEscapes(canonicalRoot, real);
+        return { missing: false, finalSymlink: true, escapes, real };
+      }
       let real = null;
       try {
         real = fs.realpathSync(next);
@@ -243,9 +384,9 @@ function walkTargetPath(resolvedRoot, targetPath) {
 }
 
 function inspectContainedPath(resolvedTarget, targetPath, { bundleRoot = null, allowFinalSymlink = false } = {}) {
-  const info = walkTargetPath(resolvedTarget, targetPath);
+  const info = walkTargetPath(resolvedTarget, targetPath, { allowFinalSymlink });
   if (bundleRoot) {
-    walkTargetPath(bundleRoot, targetPath);
+    walkTargetPath(bundleRoot, targetPath, { allowFinalSymlink });
   }
   if (info.finalSymlink && !allowFinalSymlink) {
     const why = info.escapes ? ' because it escapes the target directory' : info.dangling ? ' (dangling symlink)' : '';
@@ -316,9 +457,8 @@ function classifyGitignore(existingContent) {
     return { hasCoveringIgnore: false, hasWorkflowNegation: false, negationUncoversRoot: false };
   }
   for (const rawLine of existingContent.split(/\r?\n/)) {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
-    if (line.startsWith('#')) continue;
-    const patternLine = line.replace(/[ \t]+$/, '');
+    if (rawLine.startsWith('#')) continue;
+    const patternLine = stripUnescapedTrailingSpaces(rawLine);
     if (!patternLine) continue;
     const negated = patternLine.startsWith('!');
     const pattern = negated ? patternLine.slice(1) : patternLine;
@@ -331,7 +471,7 @@ function classifyGitignore(existingContent) {
     if (DIRECTORY_LEVEL_WORKFLOW_IGNORES.has(pattern)) dirIgnored = true;
     if (CHILD_LEVEL_WORKFLOW_IGNORES.has(pattern)) childrenIgnored = true;
   }
-  const hasCoveringIgnore = dirIgnored || (!dirIgnored && childrenIgnored);
+  const hasCoveringIgnore = dirIgnored || childrenIgnored;
   const negationUncoversRoot = !hasCoveringIgnore && hasWorkflowNegation;
   return { hasCoveringIgnore, hasWorkflowNegation, negationUncoversRoot };
 }
@@ -341,16 +481,21 @@ export function gitignoreHasWorkflowRule(existingContent) {
   return status.hasCoveringIgnore && !status.negationUncoversRoot;
 }
 
-function collectFilesRecursive(dirPath, baseDir = dirPath) {
+function collectFilesRecursive(dirPath, baseDir = dirPath, { rejectSymlinks = false } = {}) {
   const entries = fs.readdirSync(dirPath, { withFileTypes: true }).sort((a, b) =>
     a.name.localeCompare(b.name),
   );
   const files = [];
   for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue;
     const fullPath = path.join(dirPath, entry.name);
+    if (entry.isSymbolicLink()) {
+      if (rejectSymlinks) {
+        throw new Error(`Refusing to follow symlink "${fullPath}".`);
+      }
+      continue;
+    }
     if (entry.isDirectory()) {
-      files.push(...collectFilesRecursive(fullPath, baseDir));
+      files.push(...collectFilesRecursive(fullPath, baseDir, { rejectSymlinks }));
     } else if (entry.isFile()) {
       files.push({
         fullPath,
@@ -369,7 +514,7 @@ function listFileRels(dir, base) {
     if (err.code === 'ENOENT') return [];
     throw err;
   }
-  if (ownStat.isSymbolicLink()) {
+  if (ownStat.isSymbolicLink() || !ownStat.isDirectory()) {
     return [toPosix(path.relative(base, dir))];
   }
   const out = [];
@@ -393,7 +538,8 @@ function walkUnfollowed(root, relParts) {
   const resolvedRoot = path.resolve(root);
   let current = resolvedRoot;
   let st = null;
-  for (const part of relParts) {
+  for (let i = 0; i < relParts.length; i += 1) {
+    const part = relParts[i];
     if (!part || part === '.' || part === '..' || part.includes('/') || part.includes('\\')) {
       throw new Error(`Invalid upstream path component ${JSON.stringify(part)}.`);
     }
@@ -404,11 +550,14 @@ function walkUnfollowed(root, relParts) {
     try {
       st = fs.lstatSync(next);
     } catch (err) {
-      if (err.code === 'ENOENT') return { missing: true, path: next };
+      if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return { missing: true, path: next };
       throw err;
     }
     if (st.isSymbolicLink()) {
       throw new Error(`Refusing to follow symlink "${next}".`);
+    }
+    if (i < relParts.length - 1 && !st.isDirectory()) {
+      return { missing: true, path: next };
     }
     current = next;
   }
@@ -476,7 +625,9 @@ function discoverSkillSources(kitRoot, upstreamDir) {
 function collectKnownOwnedRels(skillSources) {
   const owned = new Set(['THIRD_PARTY_NOTICES.md', MANIFEST_FILENAME]);
   for (const skill of skillSources) {
-    for (const file of collectFilesRecursive(skill.srcDir)) {
+    for (const file of collectFilesRecursive(skill.srcDir, skill.srcDir, {
+      rejectSymlinks: skill.source === 'upstream',
+    })) {
       owned.add(toPosix(path.join(skill.name, file.relativePath)));
     }
     if (skill.name === 'ds-workflow') {
@@ -487,21 +638,30 @@ function collectKnownOwnedRels(skillSources) {
 }
 
 export function upsertMarkedSection(existingContent, blockBody) {
-  const markedBlock = `${START_MARKER}\n${blockBody.trim()}\n${END_MARKER}`;
+  const nl = detectNewline(existingContent || '');
+  const body = normalizeNewlines(String(blockBody).trim(), nl);
+  const markedBlock = `${START_MARKER}${nl}${body}${nl}${END_MARKER}`;
   if (!existingContent || !existingContent.trim()) {
-    return `${markedBlock}\n`;
+    return `${markedBlock}${nl}`;
   }
 
-  const { startIdx, endIdx } = inspectMarkers(existingContent);
+  const { startIdx, endIdx, endLen } = inspectMarkers(existingContent);
 
   if (startIdx !== -1 && endIdx !== -1) {
     const before = existingContent.slice(0, startIdx);
-    const after = existingContent.slice(endIdx + END_MARKER.length);
+    let afterStart = endIdx + endLen;
+    while (
+      afterStart < existingContent.length &&
+      (existingContent[afterStart] === ' ' || existingContent[afterStart] === '\t')
+    ) {
+      afterStart += 1;
+    }
+    const after = existingContent.slice(afterStart);
     return `${before}${markedBlock}${after}`;
   }
 
   const trimmed = existingContent.replace(/\s+$/, '');
-  return `${trimmed}\n\n${markedBlock}\n`;
+  return `${trimmed}${nl}${nl}${markedBlock}${nl}`;
 }
 
 export function stripMarkedSection(existingContent) {
@@ -509,12 +669,18 @@ export function stripMarkedSection(existingContent) {
     return { changed: false, content: '' };
   }
 
-  const { startIdx, endIdx } = inspectMarkers(existingContent);
+  const { startIdx, endIdx, endLen } = inspectMarkers(existingContent);
   if (startIdx === -1 && endIdx === -1) {
     return { changed: false, content: existingContent };
   }
 
-  let spliceEnd = endIdx + END_MARKER.length;
+  let spliceEnd = endIdx + endLen;
+  while (
+    spliceEnd < existingContent.length &&
+    (existingContent[spliceEnd] === ' ' || existingContent[spliceEnd] === '\t')
+  ) {
+    spliceEnd += 1;
+  }
   if (existingContent.startsWith('\r\n', spliceEnd)) spliceEnd += 2;
   else if (existingContent.startsWith('\n', spliceEnd)) spliceEnd += 1;
 
@@ -587,6 +753,7 @@ function recordWrite(plan, actions, resolvedTarget, targetPath, content, { bundl
   }
 
   const existed = !info.missing;
+  const caseRenameFrom = existed ? detectCaseRenameFrom(targetPath) : null;
   let current = null;
   if (existed) {
     current = Buffer.isBuffer(content) ? fs.readFileSync(targetPath) : fs.readFileSync(targetPath, 'utf8');
@@ -594,9 +761,9 @@ function recordWrite(plan, actions, resolvedTarget, targetPath, content, { bundl
   const same =
     existed &&
     (Buffer.isBuffer(content) ? Buffer.isBuffer(current) && current.equals(content) : current === content);
-  const status = !existed ? 'create' : same ? 'unchanged' : 'update';
+  const status = !existed ? 'create' : same && !caseRenameFrom ? 'unchanged' : 'update';
   actions.push({ path: targetPath, status });
-  plan.writes.push({ path: targetPath, content, status });
+  plan.writes.push({ path: targetPath, content, status, caseRenameFrom });
 }
 
 function recordUnlink(plan, actions, resolvedTarget, targetPath, { bundleRoot = null } = {}) {
@@ -642,7 +809,19 @@ function recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir
 
 function applyPlan(plan, dryRun) {
   if (dryRun) return;
-  const writeSet = new Set(plan.writes.map((item) => item.path));
+  const caseInsensitive = plan.caseInsensitive === true;
+  const writeSet = new Set(plan.writes.map((item) => fsPathKey(item.path, caseInsensitive)));
+
+  for (const item of plan.writes) {
+    if (item.caseRenameFrom) {
+      try {
+        fs.unlinkSync(item.caseRenameFrom);
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+    }
+  }
+
   for (const item of plan.writes) {
     if (item.status === 'unchanged') continue;
     fs.mkdirSync(path.dirname(item.path), { recursive: true });
@@ -651,8 +830,9 @@ function applyPlan(plan, dryRun) {
   }
   const seenUnlinks = new Set();
   for (const targetPath of plan.unlinks) {
-    if (writeSet.has(targetPath) || seenUnlinks.has(targetPath)) continue;
-    seenUnlinks.add(targetPath);
+    const key = fsPathKey(targetPath, caseInsensitive);
+    if (writeSet.has(key) || seenUnlinks.has(key)) continue;
+    seenUnlinks.add(key);
     try {
       fs.unlinkSync(targetPath);
     } catch (err) {
@@ -660,6 +840,7 @@ function applyPlan(plan, dryRun) {
     }
   }
   for (const dir of plan.dirRemoves) {
+    if (writesOverlapPath(plan.writes, dir, caseInsensitive)) continue;
     fs.rmSync(dir, { recursive: true, force: true });
   }
   for (const dir of plan.pruneDirs) {
@@ -750,6 +931,16 @@ function readManifest(resolvedTarget, outputDir) {
   const manifestPath = path.join(outputDir, MANIFEST_FILENAME);
   const info = inspectContainedPath(resolvedTarget, manifestPath, { bundleRoot: outputDir, allowFinalSymlink: false });
   if (info.missing) return null;
+  let st;
+  try {
+    st = fs.lstatSync(manifestPath);
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (st.isDirectory() || !st.isFile()) {
+    throw new Error(`Corrupted kit manifest "${manifestPath}": expected a regular file.`);
+  }
   const raw = fs.readFileSync(manifestPath, 'utf8');
   let parsed;
   try {
@@ -774,9 +965,37 @@ function readManifest(resolvedTarget, outputDir) {
     }
     safeFiles.push(rel);
   }
+
+  let platforms = [];
+  if (parsed.platforms != null) {
+    if (
+      !Array.isArray(parsed.platforms) ||
+      parsed.platforms.length === 0 ||
+      parsed.platforms.some((item) => typeof item !== 'string' || !ALL_PLATFORMS.includes(item))
+    ) {
+      throw new Error(`Corrupted kit manifest "${manifestPath}": invalid "platforms".`);
+    }
+    platforms = parsed.platforms;
+  }
+
+  let skills = [];
+  if (parsed.skills != null) {
+    if (!Array.isArray(parsed.skills) || parsed.skills.some((item) => !isSafeSkillName(item))) {
+      throw new Error(`Corrupted kit manifest "${manifestPath}": invalid "skills".`);
+    }
+    skills = parsed.skills;
+  }
+
+  const bundleRel = toPosix(path.relative(resolvedTarget, outputDir));
+  if (bundleRel === '.agents/skills') {
+    if (platforms.length === 0 || platforms.some((item) => !SHARED_AGENTS_PLATFORMS.includes(item))) {
+      throw new Error(`Corrupted kit manifest "${manifestPath}": shared bundle platforms must be codex and/or antigravity.`);
+    }
+  }
+
   return {
-    platforms: Array.isArray(parsed.platforms) ? parsed.platforms.filter((item) => typeof item === 'string') : [],
-    skills: Array.isArray(parsed.skills) ? parsed.skills.filter((item) => typeof item === 'string') : [],
+    platforms,
+    skills,
     files: safeFiles,
   };
 }
@@ -851,15 +1070,21 @@ function removeKitOwnedEntries(
         `No ${MANIFEST_FILENAME} in ${relativeToTarget(resolvedTarget, outputDir)}; uninstall will only remove known kit-owned files and will preserve unrecognized files.`,
       );
     }
-    for (const rel of [...knownOwnedRels].sort()) {
-      if (!isAllowedManifestFileRel(rel)) continue;
-      recordUnlink(plan, actions, resolvedTarget, path.join(outputDir, fromPosix(rel)), {
-        bundleRoot: outputDir,
-      });
-    }
+    const removedSkillDirs = new Set();
     for (const name of [...skills].sort()) {
-      plan.pruneDirs.push(path.join(outputDir, name));
       const skillDir = path.join(outputDir, name);
+      let ownStat;
+      try {
+        ownStat = fs.lstatSync(skillDir);
+      } catch (err) {
+        if (err.code === 'ENOENT') continue;
+        throw err;
+      }
+      if (ownStat.isSymbolicLink() || !ownStat.isDirectory()) {
+        recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
+        removedSkillDirs.add(name);
+        continue;
+      }
       let leftovers = [];
       try {
         leftovers = listFileRels(skillDir, outputDir).filter((rel) => !knownOwnedRels.has(rel));
@@ -869,11 +1094,24 @@ function removeKitOwnedEntries(
       }
       if (leftovers.length === 0) {
         recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
+        removedSkillDirs.add(name);
       } else {
         warnings.push(
           `Uninstall left ${relativeToTarget(resolvedTarget, skillDir)} in place because it still contains files that are not owned by ds-workflow-kit.`,
         );
       }
+    }
+    for (const rel of [...knownOwnedRels].sort()) {
+      if (!isAllowedManifestFileRel(rel)) continue;
+      const top = rel.split('/')[0];
+      if (removedSkillDirs.has(top)) continue;
+      recordUnlink(plan, actions, resolvedTarget, path.join(outputDir, fromPosix(rel)), {
+        bundleRoot: outputDir,
+      });
+    }
+    for (const name of [...skills].sort()) {
+      if (removedSkillDirs.has(name)) continue;
+      plan.pruneDirs.push(path.join(outputDir, name));
     }
     return;
   }
@@ -931,6 +1169,10 @@ function stripEntryFile(plan, resolvedTarget, filePath, actions) {
   if (info.finalSymlink) {
     throw new Error(`Refusing to modify symlink at "${filePath}".`);
   }
+  const st = fs.lstatSync(filePath);
+  if (st.isDirectory()) {
+    throw new Error(`Refusing to read directory path "${filePath}".`);
+  }
   const { changed, content } = stripMarkedSection(readUtf8(filePath));
   if (!changed) return;
   if (!content.trim()) {
@@ -952,14 +1194,51 @@ function cleanupOwnedPaths({
   warnings,
 }) {
   if (!previous) return;
-  const nextSet = new Set(nextFiles);
-  const nextSkillSet = new Set(nextSkills);
+  const caseInsensitive = plan.caseInsensitive === true;
+  const nextSet = new Set((nextFiles || []).map((rel) => relPathKey(rel, caseInsensitive)));
+  const nextSkillSet = new Set((nextSkills || []).map((name) => relPathKey(name, caseInsensitive)));
+  const removedSkillDirs = new Set();
+
+  if (prune) {
+    const owned = new Set(
+      (previous.files || []).filter(isAllowedManifestFileRel).map((rel) => relPathKey(rel, caseInsensitive)),
+    );
+    for (const name of previous.skills || []) {
+      if (!isSafeSkillName(name) || skillNameInSet(name, nextSkillSet, caseInsensitive)) continue;
+      const skillDir = path.join(outputDir, name);
+      let ownStat;
+      try {
+        ownStat = fs.lstatSync(skillDir);
+      } catch (err) {
+        if (err.code === 'ENOENT') continue;
+        throw err;
+      }
+      if (ownStat.isSymbolicLink() || !ownStat.isDirectory()) {
+        recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
+        removedSkillDirs.add(name);
+        continue;
+      }
+      const leftovers = listFileRels(skillDir, outputDir).filter(
+        (rel) => !owned.has(relPathKey(rel, caseInsensitive)) && !nextSet.has(relPathKey(rel, caseInsensitive)),
+      );
+      if (leftovers.length === 0) {
+        recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
+        removedSkillDirs.add(name);
+      } else {
+        warnings.push(
+          `Prune left ${relativeToTarget(resolvedTarget, skillDir)} in place because it still contains files that are not owned by ds-workflow-kit.`,
+        );
+      }
+    }
+  }
+
   for (const rel of previous.files || []) {
-    if (!isAllowedManifestFileRel(rel) || nextSet.has(rel)) continue;
+    if (!isAllowedManifestFileRel(rel) || nextSet.has(relPathKey(rel, caseInsensitive))) continue;
     const top = rel.split('/')[0];
+    if (namedSetHas(removedSkillDirs, top, caseInsensitive)) continue;
     if (!prune) {
       if (rel === 'THIRD_PARTY_NOTICES.md' || rel === MANIFEST_FILENAME) continue;
-      if (!nextSkillSet.has(top)) continue;
+      if (!skillNameInSet(top, nextSkillSet, caseInsensitive)) continue;
     }
     recordUnlink(plan, actions, resolvedTarget, path.join(outputDir, fromPosix(rel)), {
       bundleRoot: outputDir,
@@ -969,33 +1248,6 @@ function cleanupOwnedPaths({
   for (const name of nextSkills) {
     if (!isSafeSkillName(name)) continue;
     plan.pruneDirs.push(path.join(outputDir, name));
-  }
-
-  if (!prune) return;
-
-  const owned = new Set((previous.files || []).filter(isAllowedManifestFileRel));
-  for (const name of previous.skills || []) {
-    if (!isSafeSkillName(name) || nextSkillSet.has(name)) continue;
-    const skillDir = path.join(outputDir, name);
-    let ownStat;
-    try {
-      ownStat = fs.lstatSync(skillDir);
-    } catch (err) {
-      if (err.code === 'ENOENT') continue;
-      throw err;
-    }
-    if (ownStat.isSymbolicLink()) {
-      recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
-      continue;
-    }
-    const leftovers = listFileRels(skillDir, outputDir).filter((rel) => !owned.has(rel) && !nextSet.has(rel));
-    if (leftovers.length === 0) {
-      recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
-    } else {
-      warnings.push(
-        `Prune left ${relativeToTarget(resolvedTarget, skillDir)} in place because it still contains files that are not owned by ds-workflow-kit.`,
-      );
-    }
   }
 }
 
@@ -1042,7 +1294,9 @@ function syncSkillBundles({
     const written = [];
     for (const skill of skillSources) {
       const destSkillDir = path.join(bundle.outputDir, skill.name);
-      const files = collectFilesRecursive(skill.srcDir);
+      const files = collectFilesRecursive(skill.srcDir, skill.srcDir, {
+        rejectSymlinks: skill.source === 'upstream',
+      });
       const overlayPath = path.join(overlaysDir, `${skill.name}.md`);
       const overlayContent = fs.existsSync(overlayPath) ? readUtf8(overlayPath).trim() : null;
 
@@ -1149,6 +1403,12 @@ function uninstallWorkflowKit({
     const remaining = installed.filter((platform) => !removingShared.includes(platform));
     const actuallyRemoving = removingShared.filter((platform) => installed.includes(platform));
 
+    if (manifest && installed.length === 0) {
+      throw new Error(
+        `Corrupted kit manifest "${path.join(outputDir, MANIFEST_FILENAME)}": shared bundle must belong to at least one of ${SHARED_AGENTS_PLATFORMS.join(' / ')}.`,
+      );
+    }
+
     if (manifest && actuallyRemoving.length === 0) {
       // No-op: requested shared platform is not installed (do not resync a sibling).
     } else if (remaining.length > 0) {
@@ -1229,12 +1489,48 @@ function uninstallWorkflowKit({
   };
 }
 
+function assertExistingAncestorIsDirectory(resolvedTarget) {
+  let current = path.dirname(path.resolve(resolvedTarget));
+  for (;;) {
+    let st;
+    try {
+      st = fs.lstatSync(current);
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+      const parent = path.dirname(current);
+      if (parent === current) return;
+      current = parent;
+      continue;
+    }
+    if (st.isSymbolicLink()) {
+      let real;
+      try {
+        real = fs.realpathSync(current);
+      } catch (err) {
+        throw new Error(`Target path is not a usable directory: ${resolvedTarget} (${err.message})`);
+      }
+      const realStat = fs.statSync(real);
+      if (!realStat.isDirectory()) {
+        throw new Error(`Target path is not a usable directory: ${resolvedTarget}`);
+      }
+      return;
+    }
+    if (st.isFile() || !st.isDirectory()) {
+      throw new Error(`Target path is a file, not a directory: ${resolvedTarget}`);
+    }
+    return;
+  }
+}
+
 function assertTargetDirectory(resolvedTarget) {
   let st;
   try {
     st = fs.lstatSync(resolvedTarget);
   } catch (err) {
-    if (err.code === 'ENOENT') return;
+    if (err.code === 'ENOENT') {
+      assertExistingAncestorIsDirectory(resolvedTarget);
+      return;
+    }
     throw err;
   }
   if (st.isSymbolicLink()) {
@@ -1270,7 +1566,7 @@ export function syncWorkflowKit({
   warnings: existingWarnings = null,
   deferApply = false,
 } = {}) {
-  if (!targetDir) {
+  if (typeof targetDir !== 'string' || targetDir.trim() === '') {
     throw new Error('targetDir is required.');
   }
   if (uninstall && prune) {
@@ -1283,6 +1579,11 @@ export function syncWorkflowKit({
   const actions = existingActions || [];
   const warnings = existingWarnings || [];
   const plan = existingPlan || createMutationPlan();
+  if (existingPlan == null) {
+    plan.caseInsensitive = isCaseInsensitiveFs(resolvedTarget);
+  } else if (plan.caseInsensitive == null) {
+    plan.caseInsensitive = isCaseInsensitiveFs(resolvedTarget);
+  }
 
   if (uninstall) {
     const result = uninstallWorkflowKit({
@@ -1395,7 +1696,7 @@ function runCli() {
     process.exit(0);
   }
 
-  if (!values.target) {
+  if (typeof values.target !== 'string' || values.target.trim() === '') {
     console.error('Error: --target <dir> is required.\n');
     printHelp();
     process.exit(1);

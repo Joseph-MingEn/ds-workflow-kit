@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -54,11 +55,28 @@ function snapshotTree(dir) {
         continue;
       }
       if (entry.isDirectory()) walk(full, nextRel);
-      else out.push(nextRel);
+      else {
+        const hash = createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+        out.push(`${nextRel} sha256:${hash}`);
+      }
     }
   }
   walk(dir, '');
   return out;
+}
+
+function assertNoDoubleReportedRemovals(actions) {
+  const removed = actions.filter((action) => action.status === 'remove').map((action) => action.path);
+  for (const dir of removed) {
+    for (const other of removed) {
+      if (other === dir) continue;
+      const rel = path.relative(dir, other);
+      assert.ok(
+        rel.startsWith('..') || path.isAbsolute(rel),
+        `double-reported removal of ${other} under ${dir}`,
+      );
+    }
+  }
 }
 
 function copyUpstreamFixture() {
@@ -165,6 +183,8 @@ test('full 4-platform sync installs 8 skills, injects overlays/adapters, copies 
     const agentsMd = fs.readFileSync(path.join(targetDir, 'AGENTS.md'), 'utf8');
     assert.match(agentsMd, /<!-- ds-workflow-kit:start -->/);
     assert.match(agentsMd, /ds-workflow/);
+    assert.match(agentsMd, /<skills-dir>\/ds-workflow\/references\/journal-template\.md/);
+    assert.match(agentsMd, /\[待本人補充/);
 
     const claudeMd = fs.readFileSync(path.join(targetDir, 'CLAUDE.md'), 'utf8');
     assert.match(claudeMd, /<!-- ds-workflow-kit:start -->/);
@@ -313,10 +333,13 @@ test('intra-target intermediate symlink cannot overwrite or delete outside the b
   }
 });
 
-test('escaping and dangling symlinks are refused on write and unlinked safely on remove', () => {
+test('escaping and dangling kit-owned symlinks are refused on write and unlinked on uninstall/prune', () => {
   const targetDir = makeTempDir();
-  const outsideFile = path.join(makeTempDir('ds-escape-'), 'host.txt');
+  const outsideDir = makeTempDir('ds-escape-');
+  const danglingTarget = makeTempDir();
+  const pruneDir = makeTempDir();
   try {
+    const outsideFile = path.join(outsideDir, 'host.txt');
     fs.writeFileSync(outsideFile, 'host-secret\n', 'utf8');
     syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
     const notices = path.join(targetDir, '.claude/skills/THIRD_PARTY_NOTICES.md');
@@ -328,7 +351,11 @@ test('escaping and dangling symlinks are refused on write and unlinked safely on
     );
     assert.equal(fs.readFileSync(outsideFile, 'utf8'), 'host-secret\n');
 
-    const danglingTarget = makeTempDir();
+    const uninstallResult = syncWorkflowKit({ targetDir, platforms: ['claude-code'], uninstall: true });
+    assert.ok(uninstallResult.actions.some((action) => action.path === notices && action.status === 'remove'));
+    assert.equal(fs.existsSync(notices), false);
+    assert.equal(fs.readFileSync(outsideFile, 'utf8'), 'host-secret\n');
+
     fs.writeFileSync(path.join(danglingTarget, 'CLAUDE.md'), 'keep\n', 'utf8');
     fs.symlinkSync(path.join(danglingTarget, 'missing.md'), path.join(danglingTarget, '.gitignore'));
     assert.throws(
@@ -337,17 +364,30 @@ test('escaping and dangling symlinks are refused on write and unlinked safely on
     );
     assert.deepEqual(fs.readdirSync(danglingTarget).sort(), ['.gitignore', 'CLAUDE.md']);
     assert.equal(fs.readFileSync(path.join(danglingTarget, 'CLAUDE.md'), 'utf8'), 'keep\n');
-    fs.rmSync(danglingTarget, { recursive: true, force: true });
+
+    syncWorkflowKit({ targetDir: pruneDir, platforms: ['claude-code'] });
+    const staleLink = path.join(pruneDir, '.claude/skills/tdd/old.md');
+    fs.symlinkSync(path.join(pruneDir, 'missing-old.md'), staleLink);
+    const manifestPath = path.join(pruneDir, '.claude/skills', MANIFEST_FILENAME);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.files.push('tdd/old.md');
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    syncWorkflowKit({ targetDir: pruneDir, platforms: ['claude-code'], prune: true });
+    assert.equal(fs.existsSync(staleLink), false);
   } finally {
     fs.rmSync(targetDir, { recursive: true, force: true });
-    fs.rmSync(path.dirname(outsideFile), { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+    fs.rmSync(danglingTarget, { recursive: true, force: true });
+    fs.rmSync(pruneDir, { recursive: true, force: true });
   }
 });
 
 test('--upstream refuses symlinked LICENSE, skill dir, and SKILL.md', () => {
   const targetDir = makeTempDir();
+  const licenseUpstream = copyUpstreamFixture();
+  const skillDirUpstream = copyUpstreamFixture();
+  const skillMdUpstream = copyUpstreamFixture();
   try {
-    const licenseUpstream = copyUpstreamFixture();
     fs.rmSync(path.join(licenseUpstream, 'LICENSE'));
     fs.symlinkSync('/etc/passwd', path.join(licenseUpstream, 'LICENSE'));
     assert.throws(
@@ -355,9 +395,7 @@ test('--upstream refuses symlinked LICENSE, skill dir, and SKILL.md', () => {
       /symlink/,
     );
     assert.deepEqual(fs.readdirSync(targetDir), []);
-    fs.rmSync(licenseUpstream, { recursive: true, force: true });
 
-    const skillDirUpstream = copyUpstreamFixture();
     const tddDir = path.join(skillDirUpstream, 'skills', 'tdd');
     const tddBackup = `${tddDir}.bak`;
     fs.renameSync(tddDir, tddBackup);
@@ -367,9 +405,7 @@ test('--upstream refuses symlinked LICENSE, skill dir, and SKILL.md', () => {
       /symlink/,
     );
     assert.deepEqual(fs.readdirSync(targetDir), []);
-    fs.rmSync(skillDirUpstream, { recursive: true, force: true });
 
-    const skillMdUpstream = copyUpstreamFixture();
     const skillMd = path.join(skillMdUpstream, 'skills', 'tdd', 'SKILL.md');
     fs.rmSync(skillMd);
     fs.symlinkSync('/etc/passwd', skillMd);
@@ -378,9 +414,11 @@ test('--upstream refuses symlinked LICENSE, skill dir, and SKILL.md', () => {
       /symlink/,
     );
     assert.deepEqual(fs.readdirSync(targetDir), []);
-    fs.rmSync(skillMdUpstream, { recursive: true, force: true });
   } finally {
     fs.rmSync(targetDir, { recursive: true, force: true });
+    fs.rmSync(licenseUpstream, { recursive: true, force: true });
+    fs.rmSync(skillDirUpstream, { recursive: true, force: true });
+    fs.rmSync(skillMdUpstream, { recursive: true, force: true });
   }
 });
 
@@ -463,25 +501,31 @@ test('mid-sync and mid-uninstall validation errors leave the target unmodified',
     assert.deepEqual(snapshotTree(targetDir), before);
 
     const uninstallDir = makeTempDir();
-    syncWorkflowKit({ targetDir: uninstallDir, platforms: ['claude-code'] });
-    fs.writeFileSync(path.join(uninstallDir, 'CLAUDE.md'), `${START_MARKER}\norphan start\n`, 'utf8');
-    const beforeUninstall = snapshotTree(uninstallDir);
-    assert.throws(
-      () => syncWorkflowKit({ targetDir: uninstallDir, platforms: ['claude-code'], uninstall: true }),
-      /found only one/,
-    );
-    assert.deepEqual(snapshotTree(uninstallDir), beforeUninstall);
-    fs.rmSync(uninstallDir, { recursive: true, force: true });
+    try {
+      syncWorkflowKit({ targetDir: uninstallDir, platforms: ['claude-code'] });
+      fs.writeFileSync(path.join(uninstallDir, 'CLAUDE.md'), `${START_MARKER}\norphan start\n`, 'utf8');
+      const beforeUninstall = snapshotTree(uninstallDir);
+      assert.throws(
+        () => syncWorkflowKit({ targetDir: uninstallDir, platforms: ['claude-code'], uninstall: true }),
+        /found only one/,
+      );
+      assert.deepEqual(snapshotTree(uninstallDir), beforeUninstall);
+    } finally {
+      fs.rmSync(uninstallDir, { recursive: true, force: true });
+    }
 
     const gitignoreDir = makeTempDir();
-    fs.symlinkSync('/tmp/ds-workflow-kit-gitignore-outside', path.join(gitignoreDir, '.gitignore'));
-    const beforeGitignore = snapshotTree(gitignoreDir);
-    assert.throws(
-      () => syncWorkflowKit({ targetDir: gitignoreDir, platforms: ['claude-code'] }),
-      /symlink/,
-    );
-    assert.deepEqual(snapshotTree(gitignoreDir), beforeGitignore);
-    fs.rmSync(gitignoreDir, { recursive: true, force: true });
+    try {
+      fs.symlinkSync('/tmp/ds-workflow-kit-gitignore-outside', path.join(gitignoreDir, '.gitignore'));
+      const beforeGitignore = snapshotTree(gitignoreDir);
+      assert.throws(
+        () => syncWorkflowKit({ targetDir: gitignoreDir, platforms: ['claude-code'] }),
+        /symlink/,
+      );
+      assert.deepEqual(snapshotTree(gitignoreDir), beforeGitignore);
+    } finally {
+      fs.rmSync(gitignoreDir, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(targetDir, { recursive: true, force: true });
   }
@@ -514,6 +558,21 @@ test('marker helpers reject duplicates, reversed markers, and preserve unrelated
 
   const emptied = stripMarkedSection(`${START_MARKER}\nblock\n${END_MARKER}\n`);
   assert.equal(emptied.content, '');
+
+  const crlfUpsert = upsertMarkedSection('keep\r\nmore\r\n', 'Block');
+  assert.equal(
+    crlfUpsert,
+    `keep\r\nmore\r\n\r\n${START_MARKER}\r\nBlock\r\n${END_MARKER}\r\n`,
+  );
+
+  const trailingSpaces = stripMarkedSection(`${START_MARKER}\nblock\n${END_MARKER}  \nkeep\n`);
+  assert.equal(trailingSpaces.content, 'keep\n');
+
+  const inlineProse = `See ${START_MARKER} in the docs and keep going.\n`;
+  const withInline = upsertMarkedSection(inlineProse, 'Block v1');
+  assert.match(withInline, /See <!-- ds-workflow-kit:start --> in the docs/);
+  assert.match(withInline, /Block v1/);
+  assert.doesNotMatch(withInline, /duplicate/);
 });
 
 test('uninstall deletes an entry file that only contained the kit block', () => {
@@ -582,7 +641,8 @@ test('uninstalling an uninstalled shared platform is a no-op', () => {
     const result = syncWorkflowKit({ targetDir, platforms: ['codex'], uninstall: true });
     assert.deepEqual(snapshotTree(agentsDir), beforeSkills);
     assert.equal(fs.readFileSync(agentsMd, 'utf8'), beforeAgents);
-    assert.ok(!result.actions.some((action) => action.status !== 'unchanged' && action.path.startsWith(agentsDir)));
+    assert.deepEqual(result.actions, []);
+    assert.deepEqual(result.warnings, []);
   } finally {
     fs.rmSync(targetDir, { recursive: true, force: true });
   }
@@ -599,31 +659,43 @@ test('gitignore leading space, child negation, CRLF, and --no-gitignore', () => 
     assert.match(withLeading, /^\.workflow\/$/m);
 
     const childNegationDir = makeTempDir();
-    fs.writeFileSync(path.join(childNegationDir, '.gitignore'), '.workflow/\n!.workflow/*\n', 'utf8');
-    const childResult = syncWorkflowKit({ targetDir: childNegationDir, platforms: ['claude-code'] });
-    assert.equal(childResult.warnings.length, 0);
-    assert.equal(fs.readFileSync(path.join(childNegationDir, '.gitignore'), 'utf8'), '.workflow/\n!.workflow/*\n');
-    fs.rmSync(childNegationDir, { recursive: true, force: true });
+    try {
+      fs.writeFileSync(path.join(childNegationDir, '.gitignore'), '.workflow/\n!.workflow/*\n', 'utf8');
+      const childResult = syncWorkflowKit({ targetDir: childNegationDir, platforms: ['claude-code'] });
+      assert.equal(childResult.warnings.length, 0);
+      assert.equal(fs.readFileSync(path.join(childNegationDir, '.gitignore'), 'utf8'), '.workflow/\n!.workflow/*\n');
+    } finally {
+      fs.rmSync(childNegationDir, { recursive: true, force: true });
+    }
 
     const laterIgnoreDir = makeTempDir();
-    fs.writeFileSync(path.join(laterIgnoreDir, '.gitignore'), '!.workflow/\n.workflow/\n', 'utf8');
-    const later = syncWorkflowKit({ targetDir: laterIgnoreDir, platforms: ['claude-code'] });
-    assert.equal(later.warnings.length, 0);
-    assert.equal(fs.readFileSync(path.join(laterIgnoreDir, '.gitignore'), 'utf8'), '!.workflow/\n.workflow/\n');
-    fs.rmSync(laterIgnoreDir, { recursive: true, force: true });
+    try {
+      fs.writeFileSync(path.join(laterIgnoreDir, '.gitignore'), '!.workflow/\n.workflow/\n', 'utf8');
+      const later = syncWorkflowKit({ targetDir: laterIgnoreDir, platforms: ['claude-code'] });
+      assert.equal(later.warnings.length, 0);
+      assert.equal(fs.readFileSync(path.join(laterIgnoreDir, '.gitignore'), 'utf8'), '!.workflow/\n.workflow/\n');
+    } finally {
+      fs.rmSync(laterIgnoreDir, { recursive: true, force: true });
+    }
 
     const crlfDir = makeTempDir();
-    fs.writeFileSync(path.join(crlfDir, '.gitignore'), 'keep\r\n\r\n', 'utf8');
-    syncWorkflowKit({ targetDir: crlfDir, platforms: ['claude-code'] });
-    const crlf = fs.readFileSync(path.join(crlfDir, '.gitignore'), 'utf8');
-    assert.match(crlf, /keep\r\n\r\n# Local workflow scratch files \(ds-workflow-kit\)\r\n\.workflow\/\r\n/);
-    fs.rmSync(crlfDir, { recursive: true, force: true });
+    try {
+      fs.writeFileSync(path.join(crlfDir, '.gitignore'), 'keep\r\n\r\n', 'utf8');
+      syncWorkflowKit({ targetDir: crlfDir, platforms: ['claude-code'] });
+      const crlf = fs.readFileSync(path.join(crlfDir, '.gitignore'), 'utf8');
+      assert.match(crlf, /keep\r\n\r\n# Local workflow scratch files \(ds-workflow-kit\)\r\n\.workflow\/\r\n/);
+    } finally {
+      fs.rmSync(crlfDir, { recursive: true, force: true });
+    }
 
     const noIgnoreDir = makeTempDir();
-    const noIgnore = syncWorkflowKit({ targetDir: noIgnoreDir, platforms: ['claude-code'], updateGitignore: false });
-    assert.equal(fs.existsSync(path.join(noIgnoreDir, '.gitignore')), false);
-    assert.ok(!noIgnore.actions.some((action) => action.path.endsWith('.gitignore')));
-    fs.rmSync(noIgnoreDir, { recursive: true, force: true });
+    try {
+      const noIgnore = syncWorkflowKit({ targetDir: noIgnoreDir, platforms: ['claude-code'], updateGitignore: false });
+      assert.equal(fs.existsSync(path.join(noIgnoreDir, '.gitignore')), false);
+      assert.ok(!noIgnore.actions.some((action) => action.path.endsWith('.gitignore')));
+    } finally {
+      fs.rmSync(noIgnoreDir, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(targetDir, { recursive: true, force: true });
   }
@@ -652,8 +724,26 @@ test('rendered skills have intact links, overlays, adapters, and openai.yaml', (
       assert.match(review, /資料結構安全清單/);
       assert.match(review, /Fowler smell/);
       assert.match(review, /上一輪 Blocker 清單/);
+      assert.match(review, /作業禁用函式庫規則（若有）/);
+      assert.match(review, /\.workflow\/<task-slug>\/design\.md/);
+      assert.match(review, /journal\.md/);
+      assert.match(review, /覆蓋上游「empty diff must fail」/);
+      assert.match(review, /不要.*因空 diff 失敗/);
       assert.doesNotMatch(review, /(?<!#)### (?:Cursor|Codex|Claude Code|Antigravity) 派發方式/);
       assert.match(review, /#### (?:Cursor|Codex|Claude Code|Antigravity) 派發方式/);
+
+      const report = fs.readFileSync(path.join(bundleDir, 'ds-report', 'SKILL.md'), 'utf8');
+      assert.match(report, /\[待本人補充/);
+      assert.doesNotMatch(report, /\[待填寫/);
+      const reportTemplate = fs.readFileSync(
+        path.join(bundleDir, 'ds-report', 'references', 'report-template.md'),
+        'utf8',
+      );
+      assert.match(reportTemplate, /\[待本人補充/);
+      assert.doesNotMatch(reportTemplate, /\[待填寫/);
+      const sop = fs.readFileSync(path.join(bundleDir, 'ds-workflow', 'references', 'sop.md'), 'utf8');
+      assert.match(sop, /Project 必寫，Lab 免寫/);
+      assert.match(sop, /\[待本人補充/);
 
       for (const core of ['ds-workflow', 'ds-design', 'ds-report']) {
         const yaml = fs.readFileSync(path.join(bundleDir, core, 'agents', 'openai.yaml'), 'utf8');
@@ -662,6 +752,296 @@ test('rendered skills have intact links, overlays, adapters, and openai.yaml', (
         assert.match(yaml, /short_description:/);
       }
     }
+
+    const agentsReview = fs.readFileSync(path.join(targetDir, '.agents/skills/code-review/SKILL.md'), 'utf8');
+    assert.match(agentsReview, /作業禁用函式庫規則（若有）/);
+    assert.match(agentsReview, /\.workflow\/<task-slug>\/design\.md/);
+    assert.match(agentsReview, /全新一對/);
+    const claudeReview = fs.readFileSync(path.join(targetDir, '.claude/skills/code-review/SKILL.md'), 'utf8');
+    assert.match(claudeReview, /作業禁用函式庫規則（若有）/);
+    assert.match(claudeReview, /\.workflow\/<task-slug>\/design\.md/);
+    const cursorReview = fs.readFileSync(path.join(targetDir, '.cursor/skills/code-review/SKILL.md'), 'utf8');
+    assert.match(cursorReview, /作業禁用函式庫規則（若有）/);
+    assert.match(cursorReview, /\.workflow\/<task-slug>\/design\.md/);
+
+    const agentsMd = fs.readFileSync(path.join(targetDir, 'AGENTS.md'), 'utf8');
+    assert.match(agentsMd, /<skills-dir>\/ds-workflow\/references\/journal-template\.md/);
+    assert.match(agentsMd, /\[待本人補充/);
+  } finally {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+  }
+});
+
+test('case-variant manifest poisoning does not delete freshly synced files', () => {
+  const targetDir = makeTempDir();
+  try {
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+    const bundle = path.join(targetDir, '.claude/skills');
+    const skillFile = path.join(bundle, 'tdd', 'SKILL.md');
+    const original = fs.readFileSync(skillFile, 'utf8');
+    const manifestPath = path.join(bundle, MANIFEST_FILENAME);
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.files = [...manifest.files, 'tdd/skill.md', 'TDD/SKILL.md'];
+    manifest.skills = [...manifest.skills, 'TDD'];
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+    assert.equal(fs.readFileSync(skillFile, 'utf8'), original);
+    assert.equal(fs.lstatSync(path.join(bundle, 'tdd')).isDirectory(), true);
+
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'], prune: true });
+    assert.equal(fs.readFileSync(skillFile, 'utf8'), original);
+    assert.equal(fs.lstatSync(path.join(bundle, 'tdd')).isDirectory(), true);
+    assert.equal(fs.existsSync(skillFile), true);
+  } finally {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+  }
+});
+
+test('--prune handles stale skill symlink, regular file, leftovers, and no double-reported removals', () => {
+  const symlinkDir = makeTempDir();
+  const fileDir = makeTempDir();
+  const leftoverDir = makeTempDir();
+  try {
+    syncWorkflowKit({ targetDir: symlinkDir, platforms: ['claude-code'] });
+    const staleSymlink = path.join(symlinkDir, '.claude/skills/stale-kit-skill');
+    fs.mkdirSync(staleSymlink, { recursive: true });
+    fs.writeFileSync(path.join(staleSymlink, 'SKILL.md'), '# Stale\n', 'utf8');
+    const symlinkManifestPath = path.join(symlinkDir, '.claude/skills', MANIFEST_FILENAME);
+    const symlinkManifest = JSON.parse(fs.readFileSync(symlinkManifestPath, 'utf8'));
+    symlinkManifest.skills.push('stale-kit-skill');
+    symlinkManifest.files.push('stale-kit-skill/SKILL.md');
+    fs.writeFileSync(symlinkManifestPath, `${JSON.stringify(symlinkManifest, null, 2)}\n`, 'utf8');
+    fs.rmSync(staleSymlink, { recursive: true, force: true });
+    fs.symlinkSync(path.join(symlinkDir, 'missing-stale'), staleSymlink);
+    const prunedSymlink = syncWorkflowKit({ targetDir: symlinkDir, platforms: ['claude-code'], prune: true });
+    assert.equal(fs.existsSync(staleSymlink), false);
+    assert.ok(prunedSymlink.actions.some((action) => action.path === staleSymlink && action.status === 'remove'));
+    assertNoDoubleReportedRemovals(prunedSymlink.actions);
+
+    syncWorkflowKit({ targetDir: fileDir, platforms: ['claude-code'] });
+    const staleFile = path.join(fileDir, '.claude/skills/stale-kit-skill');
+    const fileManifestPath = path.join(fileDir, '.claude/skills', MANIFEST_FILENAME);
+    const fileManifest = JSON.parse(fs.readFileSync(fileManifestPath, 'utf8'));
+    fileManifest.skills.push('stale-kit-skill');
+    fileManifest.files.push('stale-kit-skill/SKILL.md');
+    fs.writeFileSync(fileManifestPath, `${JSON.stringify(fileManifest, null, 2)}\n`, 'utf8');
+    fs.writeFileSync(staleFile, 'not a directory\n', 'utf8');
+    const prunedFile = syncWorkflowKit({ targetDir: fileDir, platforms: ['claude-code'], prune: true });
+    assert.equal(fs.existsSync(staleFile), false);
+    assert.ok(prunedFile.actions.some((action) => action.path === staleFile && action.status === 'remove'));
+    assertNoDoubleReportedRemovals(prunedFile.actions);
+
+    syncWorkflowKit({ targetDir: leftoverDir, platforms: ['claude-code'] });
+    const leftoverSkill = path.join(leftoverDir, '.claude/skills/stale-kit-skill');
+    fs.mkdirSync(leftoverSkill, { recursive: true });
+    fs.writeFileSync(path.join(leftoverSkill, 'SKILL.md'), '# Stale\n', 'utf8');
+    fs.writeFileSync(path.join(leftoverSkill, 'user-notes.md'), '# mine\n', 'utf8');
+    const leftoverManifestPath = path.join(leftoverDir, '.claude/skills', MANIFEST_FILENAME);
+    const leftoverManifest = JSON.parse(fs.readFileSync(leftoverManifestPath, 'utf8'));
+    leftoverManifest.skills.push('stale-kit-skill');
+    leftoverManifest.files.push('stale-kit-skill/SKILL.md');
+    fs.writeFileSync(leftoverManifestPath, `${JSON.stringify(leftoverManifest, null, 2)}\n`, 'utf8');
+    const prunedLeftover = syncWorkflowKit({ targetDir: leftoverDir, platforms: ['claude-code'], prune: true });
+    assert.equal(fs.existsSync(leftoverSkill), true);
+    assert.equal(fs.readFileSync(path.join(leftoverSkill, 'user-notes.md'), 'utf8'), '# mine\n');
+    assert.ok(prunedLeftover.warnings.some((warning) => /not owned by ds-workflow-kit/.test(warning)));
+    assertNoDoubleReportedRemovals(prunedLeftover.actions);
+  } finally {
+    fs.rmSync(symlinkDir, { recursive: true, force: true });
+    fs.rmSync(fileDir, { recursive: true, force: true });
+    fs.rmSync(leftoverDir, { recursive: true, force: true });
+  }
+});
+
+test('poisoned manifest skills/platforms and directory entry paths throw clean errors', () => {
+  const targetDir = makeTempDir();
+  try {
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+    const manifestPath = path.join(targetDir, '.claude/skills', MANIFEST_FILENAME);
+    const originalManifest = fs.readFileSync(manifestPath, 'utf8');
+    const parsed = JSON.parse(originalManifest);
+    const skillFile = path.join(targetDir, '.claude/skills/tdd/SKILL.md');
+    const originalSkill = fs.readFileSync(skillFile, 'utf8');
+
+    const restore = () => fs.writeFileSync(manifestPath, originalManifest, 'utf8');
+
+    for (const skills of [['../outside'], ['foo\0bar'], { not: 'array' }]) {
+      fs.writeFileSync(manifestPath, JSON.stringify({ ...parsed, skills }, null, 2), 'utf8');
+      for (const extra of [{}, { prune: true }, { uninstall: true }]) {
+        assert.throws(
+          () => syncWorkflowKit({ targetDir, platforms: ['claude-code'], ...extra }),
+          /Corrupted kit manifest/,
+        );
+      }
+      assert.equal(fs.readFileSync(skillFile, 'utf8'), originalSkill);
+      restore();
+    }
+
+    for (const platforms of [[], ['unknown'], { not: 'array' }]) {
+      fs.writeFileSync(manifestPath, JSON.stringify({ ...parsed, platforms }, null, 2), 'utf8');
+      for (const extra of [{}, { prune: true }, { uninstall: true }]) {
+        assert.throws(
+          () => syncWorkflowKit({ targetDir, platforms: ['claude-code'], ...extra }),
+          /Corrupted kit manifest/,
+        );
+      }
+      restore();
+    }
+
+    const agentsDir = makeTempDir();
+    try {
+      syncWorkflowKit({ targetDir: agentsDir, platforms: ['codex'] });
+      const agentsManifestPath = path.join(agentsDir, '.agents/skills', MANIFEST_FILENAME);
+      const agentsManifest = JSON.parse(fs.readFileSync(agentsManifestPath, 'utf8'));
+      fs.writeFileSync(
+        agentsManifestPath,
+        JSON.stringify({ ...agentsManifest, platforms: ['claude-code'] }, null, 2),
+        'utf8',
+      );
+      for (const extra of [{}, { prune: true }, { uninstall: true }]) {
+        assert.throws(
+          () => syncWorkflowKit({ targetDir: agentsDir, platforms: ['codex'], ...extra }),
+          /Corrupted kit manifest/,
+        );
+      }
+    } finally {
+      fs.rmSync(agentsDir, { recursive: true, force: true });
+    }
+
+    fs.rmSync(manifestPath);
+    fs.mkdirSync(manifestPath);
+    assert.throws(() => {
+      try {
+        syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+      } catch (err) {
+        assert.doesNotMatch(err.message, /EISDIR/);
+        assert.match(err.message, /Corrupted kit manifest|regular file|directory/);
+        throw err;
+      }
+    }, /Corrupted kit manifest|regular file|directory/);
+    fs.rmSync(manifestPath, { recursive: true, force: true });
+    fs.writeFileSync(manifestPath, originalManifest, 'utf8');
+
+    const agentsMdDir = makeTempDir();
+    try {
+      syncWorkflowKit({ targetDir: agentsMdDir, platforms: ['codex'] });
+      const agentsMd = path.join(agentsMdDir, 'AGENTS.md');
+      fs.rmSync(agentsMd);
+      fs.mkdirSync(agentsMd);
+      assert.throws(() => {
+        try {
+          syncWorkflowKit({ targetDir: agentsMdDir, platforms: ['codex'] });
+        } catch (err) {
+          assert.doesNotMatch(String(err.message), /EISDIR/);
+          assert.match(err.message, /directory/);
+          throw err;
+        }
+      }, /directory/);
+    } finally {
+      fs.rmSync(agentsMdDir, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+  }
+});
+
+test('--upstream falls through a regular-file skills path and refuses nested skill symlinks', () => {
+  const targetDir = makeTempDir();
+  const flatUpstream = copyUpstreamFixture();
+  const nestedUpstream = copyUpstreamFixture();
+  try {
+    const skillsDir = path.join(flatUpstream, 'skills');
+    const skillsBackup = `${skillsDir}.bak`;
+    fs.renameSync(skillsDir, skillsBackup);
+    fs.writeFileSync(skillsDir, 'not a directory\n', 'utf8');
+    for (const name of CURATED_UPSTREAM_SKILLS) {
+      fs.cpSync(path.join(skillsBackup, name), path.join(flatUpstream, name), { recursive: true });
+    }
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'], upstreamDir: flatUpstream });
+    assert.equal(fs.existsSync(path.join(targetDir, '.claude/skills/tdd/SKILL.md')), true);
+
+    fs.symlinkSync('/etc/passwd', path.join(nestedUpstream, 'skills', 'tdd', 'nested-link.md'));
+    const nestedTarget = makeTempDir();
+    try {
+      assert.throws(
+        () => syncWorkflowKit({ targetDir: nestedTarget, platforms: ['claude-code'], upstreamDir: nestedUpstream }),
+        /symlink/,
+      );
+      assert.deepEqual(fs.readdirSync(nestedTarget), []);
+    } finally {
+      fs.rmSync(nestedTarget, { recursive: true, force: true });
+    }
+  } finally {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+    fs.rmSync(flatUpstream, { recursive: true, force: true });
+    fs.rmSync(nestedUpstream, { recursive: true, force: true });
+  }
+});
+
+test('ELOOP self-referencing SKILL.md is unlinked on uninstall', () => {
+  const targetDir = makeTempDir();
+  try {
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+    const tddDir = path.join(targetDir, '.claude/skills/tdd');
+    const skillMd = path.join(tddDir, 'SKILL.md');
+    fs.writeFileSync(path.join(tddDir, 'user-notes.md'), '# mine\n', 'utf8');
+    fs.rmSync(skillMd);
+    fs.symlinkSync('SKILL.md', skillMd);
+    const result = syncWorkflowKit({ targetDir, platforms: ['claude-code'], uninstall: true });
+    assert.throws(() => fs.lstatSync(skillMd), { code: 'ENOENT' });
+    assert.equal(fs.readFileSync(path.join(tddDir, 'user-notes.md'), 'utf8'), '# mine\n');
+    assert.ok(result.actions.some((action) => action.path === skillMd && action.status === 'remove'));
+  } finally {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+  }
+});
+
+test('.gitignore trailing tab is not treated as covering .workflow/', () => {
+  const targetDir = makeTempDir();
+  try {
+    assert.equal(gitignoreHasWorkflowRule('.workflow/\t'), false);
+    fs.writeFileSync(path.join(targetDir, '.gitignore'), '.workflow/\t\n', 'utf8');
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+    const gitignore = fs.readFileSync(path.join(targetDir, '.gitignore'), 'utf8');
+    assert.match(gitignore, /^\.workflow\/\t$/m);
+    assert.match(gitignore, /^\.workflow\/$/m);
+  } finally {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+  }
+});
+
+test('whitespace-only target and dangling-symlink ancestor are rejected', () => {
+  assert.throws(() => syncWorkflowKit({ targetDir: '   ', platforms: ['claude-code'] }), /targetDir is required/);
+  const cli = runSyncCli(['--target', '   ', '--dry-run']);
+  assert.equal(cli.status, 1);
+  assert.match(cli.stderr, /--target/);
+
+  const parent = makeTempDir();
+  try {
+    const dangling = path.join(parent, 'dangling');
+    fs.symlinkSync(path.join(parent, 'missing-dir'), dangling);
+    const target = path.join(dangling, 'project');
+    assert.throws(
+      () => syncWorkflowKit({ targetDir: target, platforms: ['claude-code'], dryRun: true }),
+      /not a usable directory|not a directory/,
+    );
+    assert.throws(
+      () => syncWorkflowKit({ targetDir: target, platforms: ['claude-code'] }),
+      /not a usable directory|not a directory/,
+    );
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('missing-manifest uninstall does not double-report file and parent dir removals', () => {
+  const targetDir = makeTempDir();
+  try {
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+    fs.rmSync(path.join(targetDir, '.claude/skills', MANIFEST_FILENAME));
+    const result = syncWorkflowKit({ targetDir, platforms: ['claude-code'], uninstall: true });
+    assertNoDoubleReportedRemovals(result.actions);
   } finally {
     fs.rmSync(targetDir, { recursive: true, force: true });
   }
