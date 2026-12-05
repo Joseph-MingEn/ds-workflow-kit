@@ -105,15 +105,19 @@ function isSafeRel(rel) {
 }
 
 function isSafeSkillName(name) {
-  return (
-    typeof name === 'string' &&
-    name.length > 0 &&
-    !name.includes('/') &&
-    !name.includes('\\') &&
-    !name.includes('\0') &&
-    name !== '.' &&
-    name !== '..'
-  );
+  if (
+    typeof name !== 'string' ||
+    name.length === 0 ||
+    name.includes('/') ||
+    name.includes('\\') ||
+    name.includes('\0') ||
+    name === '.' ||
+    name === '..'
+  ) {
+    return false;
+  }
+  const lower = name.toLowerCase();
+  return lower !== 'third_party_notices.md' && lower !== MANIFEST_FILENAME.toLowerCase();
 }
 
 function isAllowedManifestFileRel(rel) {
@@ -184,9 +188,34 @@ function flipAsciiCase(value) {
   );
 }
 
+function probeCaseSensitivityInDir(dirPath) {
+  const dir = fs.opendirSync(dirPath);
+  try {
+    let dirent;
+    while ((dirent = dir.readSync()) !== null) {
+      const entry = dirent.name;
+      const flipped = flipAsciiCase(entry);
+      if (flipped === entry) continue;
+      const entryStat = fs.lstatSync(path.join(dirPath, entry));
+      try {
+        const other = fs.lstatSync(path.join(dirPath, flipped));
+        return other.dev === entryStat.dev && other.ino === entryStat.ino;
+      } catch {
+        return false;
+      }
+    }
+    return null;
+  } finally {
+    dir.closeSync();
+  }
+}
+
 function isCaseInsensitiveFs(dir) {
   if (process.platform === 'win32') return true;
-  let current = path.resolve(dir);
+  let current = canonicalizeExistingRoot(dir);
+  let existingDir = null;
+  let existingStat = null;
+  let targetDev = null;
   for (;;) {
     let st;
     try {
@@ -198,19 +227,49 @@ function isCaseInsensitiveFs(dir) {
       current = parent;
       continue;
     }
+    if (!st.isSymbolicLink() && st.isDirectory()) {
+      existingDir = current;
+      existingStat = st;
+      targetDev = st.dev;
+      break;
+    }
     const parent = path.dirname(current);
+    if (parent === current) return process.platform === 'darwin';
+    current = parent;
+  }
+
+  const first = probeCaseSensitivityInDir(existingDir);
+  if (first !== null) return first;
+
+  current = existingDir;
+  let currentStat = existingStat;
+  for (;;) {
+    const parent = path.dirname(current);
+    if (parent === current) return process.platform === 'darwin';
+    let parentStat;
+    try {
+      parentStat = fs.lstatSync(parent);
+    } catch (err) {
+      if (err.code === 'ENOENT') return process.platform === 'darwin';
+      throw err;
+    }
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || parentStat.dev !== targetDev) {
+      return process.platform === 'darwin';
+    }
     const base = path.basename(current);
     const flipped = flipAsciiCase(base);
-    if (flipped !== base && parent !== current) {
+    if (flipped !== base) {
       try {
         const other = fs.lstatSync(path.join(parent, flipped));
-        return other.dev === st.dev && other.ino === st.ino;
+        return other.dev === currentStat.dev && other.ino === currentStat.ino;
       } catch {
         return false;
       }
     }
-    if (parent === current) return process.platform === 'darwin';
+    const probed = probeCaseSensitivityInDir(parent);
+    if (probed !== null) return probed;
     current = parent;
+    currentStat = parentStat;
   }
 }
 
@@ -753,7 +812,7 @@ function recordWrite(plan, actions, resolvedTarget, targetPath, content, { bundl
   }
 
   const existed = !info.missing;
-  const caseRenameFrom = existed ? detectCaseRenameFrom(targetPath) : null;
+  const caseRenameFrom = existed && plan.caseInsensitive ? detectCaseRenameFrom(targetPath) : null;
   let current = null;
   if (existed) {
     current = Buffer.isBuffer(content) ? fs.readFileSync(targetPath) : fs.readFileSync(targetPath, 'utf8');
@@ -1040,6 +1099,33 @@ function pruneEmptySubdirectories(dir) {
   }
 }
 
+function uniqueSafeNames(names, caseInsensitive) {
+  const out = [];
+  const seen = new Set();
+  for (const name of names) {
+    if (!isSafeSkillName(name)) continue;
+    const key = relPathKey(name, caseInsensitive);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(name);
+  }
+  return out;
+}
+
+function uniqueAllowedRels(rels, caseInsensitive) {
+  const out = [];
+  const seen = new Set();
+  for (const rel of rels) {
+    const posix = toPosix(rel);
+    if (!isAllowedManifestFileRel(posix)) continue;
+    const key = relPathKey(posix, caseInsensitive);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(posix);
+  }
+  return out;
+}
+
 function removeKitOwnedEntries(
   plan,
   resolvedTarget,
@@ -1050,12 +1136,13 @@ function removeKitOwnedEntries(
   actions,
   warnings,
 ) {
-  const skills = new Set(skillNames.filter(isSafeSkillName));
-  if (manifest) {
-    for (const name of manifest.skills || []) {
-      if (isSafeSkillName(name)) skills.add(name);
-    }
-  }
+  const caseInsensitive = plan.caseInsensitive === true;
+  const skills = new Set(
+    uniqueSafeNames([...(skillNames || []), ...((manifest && manifest.skills) || [])], caseInsensitive),
+  );
+  const knownOwnedKeys = new Set(
+    [...knownOwnedRels].map((rel) => relPathKey(toPosix(rel), caseInsensitive)),
+  );
 
   if (!manifest) {
     let outputDirExists = false;
@@ -1087,7 +1174,9 @@ function removeKitOwnedEntries(
       }
       let leftovers = [];
       try {
-        leftovers = listFileRels(skillDir, outputDir).filter((rel) => !knownOwnedRels.has(rel));
+        leftovers = listFileRels(skillDir, outputDir).filter(
+          (rel) => !knownOwnedKeys.has(relPathKey(rel, caseInsensitive)),
+        );
       } catch (err) {
         if (err.code === 'ENOENT') continue;
         throw err;
@@ -1101,27 +1190,30 @@ function removeKitOwnedEntries(
         );
       }
     }
+    const seenUnlinkKeys = new Set();
     for (const rel of [...knownOwnedRels].sort()) {
       if (!isAllowedManifestFileRel(rel)) continue;
       const top = rel.split('/')[0];
-      if (removedSkillDirs.has(top)) continue;
+      if (namedSetHas(removedSkillDirs, top, caseInsensitive)) continue;
+      const key = relPathKey(rel, caseInsensitive);
+      if (seenUnlinkKeys.has(key)) continue;
+      seenUnlinkKeys.add(key);
       recordUnlink(plan, actions, resolvedTarget, path.join(outputDir, fromPosix(rel)), {
         bundleRoot: outputDir,
       });
     }
     for (const name of [...skills].sort()) {
-      if (removedSkillDirs.has(name)) continue;
+      if (namedSetHas(removedSkillDirs, name, caseInsensitive)) continue;
       plan.pruneDirs.push(path.join(outputDir, name));
     }
     return;
   }
 
-  const owned = new Set();
-  for (const rel of manifest.files || []) {
-    if (isAllowedManifestFileRel(rel)) owned.add(toPosix(rel));
-  }
-  owned.add('THIRD_PARTY_NOTICES.md');
-  owned.add(toPosix(MANIFEST_FILENAME));
+  const ownedRels = uniqueAllowedRels(
+    [...(manifest.files || []), 'THIRD_PARTY_NOTICES.md', MANIFEST_FILENAME],
+    caseInsensitive,
+  );
+  const ownedKeys = new Set(ownedRels.map((rel) => relPathKey(rel, caseInsensitive)));
 
   const removedSkillDirs = new Set();
   for (const name of [...skills].sort()) {
@@ -1138,7 +1230,9 @@ function removeKitOwnedEntries(
       removedSkillDirs.add(name);
       continue;
     }
-    const leftovers = listFileRels(skillDir, outputDir).filter((rel) => !owned.has(rel));
+    const leftovers = listFileRels(skillDir, outputDir).filter(
+      (rel) => !ownedKeys.has(relPathKey(rel, caseInsensitive)),
+    );
     if (leftovers.length === 0) {
       recordRemoveSkillDir(plan, actions, resolvedTarget, outputDir, skillDir, name);
       removedSkillDirs.add(name);
@@ -1149,16 +1243,20 @@ function removeKitOwnedEntries(
     }
   }
 
-  for (const rel of [...owned].sort()) {
+  const seenUnlinkKeys = new Set();
+  for (const rel of [...ownedRels].sort()) {
     const top = rel.split('/')[0];
-    if (removedSkillDirs.has(top)) continue;
+    if (namedSetHas(removedSkillDirs, top, caseInsensitive)) continue;
+    const key = relPathKey(rel, caseInsensitive);
+    if (seenUnlinkKeys.has(key)) continue;
+    seenUnlinkKeys.add(key);
     recordUnlink(plan, actions, resolvedTarget, path.join(outputDir, fromPosix(rel)), {
       bundleRoot: outputDir,
     });
   }
 
-  for (const name of skills) {
-    if (removedSkillDirs.has(name)) continue;
+  for (const name of [...skills].sort()) {
+    if (namedSetHas(removedSkillDirs, name, caseInsensitive)) continue;
     plan.pruneDirs.push(path.join(outputDir, name));
   }
 }
@@ -1203,8 +1301,13 @@ function cleanupOwnedPaths({
     const owned = new Set(
       (previous.files || []).filter(isAllowedManifestFileRel).map((rel) => relPathKey(rel, caseInsensitive)),
     );
+    const seenSkills = new Set();
     for (const name of previous.skills || []) {
-      if (!isSafeSkillName(name) || skillNameInSet(name, nextSkillSet, caseInsensitive)) continue;
+      if (!isSafeSkillName(name)) continue;
+      const skillKey = relPathKey(name, caseInsensitive);
+      if (seenSkills.has(skillKey)) continue;
+      seenSkills.add(skillKey);
+      if (skillNameInSet(name, nextSkillSet, caseInsensitive)) continue;
       const skillDir = path.join(outputDir, name);
       let ownStat;
       try {
@@ -1232,8 +1335,13 @@ function cleanupOwnedPaths({
     }
   }
 
+  const seenFiles = new Set();
   for (const rel of previous.files || []) {
-    if (!isAllowedManifestFileRel(rel) || nextSet.has(relPathKey(rel, caseInsensitive))) continue;
+    if (!isAllowedManifestFileRel(rel)) continue;
+    const fileKey = relPathKey(rel, caseInsensitive);
+    if (seenFiles.has(fileKey)) continue;
+    seenFiles.add(fileKey);
+    if (nextSet.has(fileKey)) continue;
     const top = rel.split('/')[0];
     if (namedSetHas(removedSkillDirs, top, caseInsensitive)) continue;
     if (!prune) {
@@ -1489,6 +1597,13 @@ function uninstallWorkflowKit({
   };
 }
 
+function throwUnusableTarget(resolvedTarget, err) {
+  if (err && err.code === 'ENOTDIR') {
+    throw new Error(`Target path is a file, not a directory: ${resolvedTarget}`);
+  }
+  throw new Error(`Target path is not a usable directory: ${resolvedTarget}`);
+}
+
 function assertExistingAncestorIsDirectory(resolvedTarget) {
   let current = path.dirname(path.resolve(resolvedTarget));
   for (;;) {
@@ -1496,6 +1611,9 @@ function assertExistingAncestorIsDirectory(resolvedTarget) {
     try {
       st = fs.lstatSync(current);
     } catch (err) {
+      if (err.code === 'ENOTDIR' || err.code === 'ELOOP') {
+        throwUnusableTarget(resolvedTarget, err);
+      }
       if (err.code !== 'ENOENT') throw err;
       const parent = path.dirname(current);
       if (parent === current) return;
@@ -1507,7 +1625,7 @@ function assertExistingAncestorIsDirectory(resolvedTarget) {
       try {
         real = fs.realpathSync(current);
       } catch (err) {
-        throw new Error(`Target path is not a usable directory: ${resolvedTarget} (${err.message})`);
+        throwUnusableTarget(resolvedTarget, err);
       }
       const realStat = fs.statSync(real);
       if (!realStat.isDirectory()) {
@@ -1527,7 +1645,7 @@ function assertTargetDirectory(resolvedTarget) {
   try {
     st = fs.lstatSync(resolvedTarget);
   } catch (err) {
-    if (err.code === 'ENOENT') {
+    if (err.code === 'ENOENT' || err.code === 'ENOTDIR' || err.code === 'ELOOP') {
       assertExistingAncestorIsDirectory(resolvedTarget);
       return;
     }
@@ -1538,7 +1656,7 @@ function assertTargetDirectory(resolvedTarget) {
     try {
       real = fs.realpathSync(resolvedTarget);
     } catch (err) {
-      throw new Error(`Target path is not a usable directory: ${resolvedTarget} (${err.message})`);
+      throwUnusableTarget(resolvedTarget, err);
     }
     const realStat = fs.statSync(real);
     if (!realStat.isDirectory()) {

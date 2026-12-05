@@ -67,9 +67,12 @@ function snapshotTree(dir) {
 
 function assertNoDoubleReportedRemovals(actions) {
   const removed = actions.filter((action) => action.status === 'remove').map((action) => action.path);
-  for (const dir of removed) {
-    for (const other of removed) {
-      if (other === dir) continue;
+  assert.equal(new Set(removed).size, removed.length, `duplicate identical remove paths: ${removed.join(', ')}`);
+  for (let i = 0; i < removed.length; i += 1) {
+    for (let j = 0; j < removed.length; j += 1) {
+      if (i === j) continue;
+      const dir = removed[i];
+      const other = removed[j];
       const rel = path.relative(dir, other);
       assert.ok(
         rel.startsWith('..') || path.isAbsolute(rel),
@@ -77,6 +80,31 @@ function assertNoDoubleReportedRemovals(actions) {
       );
     }
   }
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    const folded = removed.map((item) => String(item).toLowerCase());
+    assert.equal(new Set(folded).size, folded.length, `case-duplicate remove paths: ${removed.join(', ')}`);
+  }
+}
+
+function leftoverOwnershipWarnings(result) {
+  return (result.warnings || []).filter((warning) => /not owned by ds-workflow-kit/.test(warning));
+}
+
+function poisonManifest(manifestPath, extraSkills, extraFiles) {
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.skills = [...manifest.skills, ...extraSkills];
+  manifest.files = [...manifest.files, ...extraFiles];
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+}
+
+function assertCleanTargetError(fn, pattern) {
+  assert.throws(fn, (err) => {
+    assert.notEqual(err.code, 'ENOTDIR');
+    assert.notEqual(err.code, 'ELOOP');
+    assert.match(err.message, pattern);
+    assert.doesNotMatch(err.message, /\bENOTDIR\b|\bELOOP\b/);
+    return true;
+  });
 }
 
 function copyUpstreamFixture() {
@@ -373,7 +401,7 @@ test('escaping and dangling kit-owned symlinks are refused on write and unlinked
     manifest.files.push('tdd/old.md');
     fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
     syncWorkflowKit({ targetDir: pruneDir, platforms: ['claude-code'], prune: true });
-    assert.equal(fs.existsSync(staleLink), false);
+    assert.throws(() => fs.lstatSync(staleLink), { code: 'ENOENT' });
   } finally {
     fs.rmSync(targetDir, { recursive: true, force: true });
     fs.rmSync(outsideDir, { recursive: true, force: true });
@@ -789,6 +817,7 @@ test('case-variant manifest poisoning does not delete freshly synced files', () 
     assert.equal(fs.readFileSync(skillFile, 'utf8'), original);
     assert.equal(fs.lstatSync(path.join(bundle, 'tdd')).isDirectory(), true);
 
+    poisonManifest(manifestPath, ['TDD'], ['tdd/skill.md', 'TDD/SKILL.md']);
     syncWorkflowKit({ targetDir, platforms: ['claude-code'], prune: true });
     assert.equal(fs.readFileSync(skillFile, 'utf8'), original);
     assert.equal(fs.lstatSync(path.join(bundle, 'tdd')).isDirectory(), true);
@@ -815,7 +844,7 @@ test('--prune handles stale skill symlink, regular file, leftovers, and no doubl
     fs.rmSync(staleSymlink, { recursive: true, force: true });
     fs.symlinkSync(path.join(symlinkDir, 'missing-stale'), staleSymlink);
     const prunedSymlink = syncWorkflowKit({ targetDir: symlinkDir, platforms: ['claude-code'], prune: true });
-    assert.equal(fs.existsSync(staleSymlink), false);
+    assert.throws(() => fs.lstatSync(staleSymlink), { code: 'ENOENT' });
     assert.ok(prunedSymlink.actions.some((action) => action.path === staleSymlink && action.status === 'remove'));
     assertNoDoubleReportedRemovals(prunedSymlink.actions);
 
@@ -1042,6 +1071,157 @@ test('missing-manifest uninstall does not double-report file and parent dir remo
     fs.rmSync(path.join(targetDir, '.claude/skills', MANIFEST_FILENAME));
     const result = syncWorkflowKit({ targetDir, platforms: ['claude-code'], uninstall: true });
     assertNoDoubleReportedRemovals(result.actions);
+  } finally {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+  }
+});
+
+test('--uninstall with case-variant manifest entries is clean', () => {
+  const poisonings = [
+    { skills: ['TDD'], files: ['TDD/SKILL.md'] },
+    { skills: ['TDD'], files: ['tdd/SKILL.md'] },
+    { skills: ['tdd'], files: ['TDD/SKILL.md'] },
+  ];
+  const caseInsensitiveDisk = process.platform === 'darwin' || process.platform === 'win32';
+  for (const poisoning of poisonings) {
+    for (const renameOnDisk of caseInsensitiveDisk ? [false, true] : [false]) {
+      const targetDir = makeTempDir();
+      try {
+        syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+        const bundle = path.join(targetDir, '.claude/skills');
+        const tddDir = path.join(bundle, 'tdd');
+        if (renameOnDisk) {
+          fs.renameSync(path.join(tddDir, 'SKILL.md'), path.join(tddDir, 'skill.md'));
+        }
+        poisonManifest(path.join(bundle, MANIFEST_FILENAME), poisoning.skills, poisoning.files);
+        const result = syncWorkflowKit({ targetDir, platforms: ['claude-code'], uninstall: true });
+        assertNoDoubleReportedRemovals(result.actions);
+        assert.deepEqual(leftoverOwnershipWarnings(result), []);
+        assert.throws(() => fs.lstatSync(tddDir), { code: 'ENOENT' });
+        assert.throws(() => fs.lstatSync(path.join(bundle, 'TDD')), { code: 'ENOENT' });
+      } finally {
+        fs.rmSync(targetDir, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+test('--prune does not emit duplicate removes for duplicate manifest entries', () => {
+  const cases = [
+    {
+      skills: ['stale-kit-skill', 'stale-kit-skill'],
+      files: ['stale-kit-skill/SKILL.md', 'stale-kit-skill/SKILL.md'],
+    },
+    {
+      skills: ['stale-kit-skill', 'Stale-Kit-Skill'],
+      files: ['stale-kit-skill/SKILL.md', 'Stale-Kit-Skill/SKILL.md'],
+    },
+  ];
+  for (const poisoning of cases) {
+    const targetDir = makeTempDir();
+    try {
+      syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+      const staleDir = path.join(targetDir, '.claude/skills/stale-kit-skill');
+      fs.mkdirSync(staleDir, { recursive: true });
+      fs.writeFileSync(path.join(staleDir, 'SKILL.md'), '# Stale\n', 'utf8');
+      poisonManifest(path.join(targetDir, '.claude/skills', MANIFEST_FILENAME), poisoning.skills, poisoning.files);
+      const result = syncWorkflowKit({ targetDir, platforms: ['claude-code'], prune: true });
+      assertNoDoubleReportedRemovals(result.actions);
+      assert.throws(() => fs.lstatSync(staleDir), { code: 'ENOENT' });
+    } finally {
+      fs.rmSync(targetDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('reserved filenames in manifest.skills are rejected', () => {
+  const reserved = [
+    'THIRD_PARTY_NOTICES.md',
+    MANIFEST_FILENAME,
+    'third_party_notices.md',
+    '.DS-WORKFLOW-KIT-MANIFEST.json',
+  ];
+  const targetDir = makeTempDir();
+  try {
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+    const manifestPath = path.join(targetDir, '.claude/skills', MANIFEST_FILENAME);
+    const originalManifest = fs.readFileSync(manifestPath, 'utf8');
+    const parsed = JSON.parse(originalManifest);
+    const skillFile = path.join(targetDir, '.claude/skills/tdd/SKILL.md');
+    const originalSkill = fs.readFileSync(skillFile, 'utf8');
+    for (const name of reserved) {
+      fs.writeFileSync(
+        manifestPath,
+        JSON.stringify({ ...parsed, skills: [...parsed.skills, name] }, null, 2),
+        'utf8',
+      );
+      for (const extra of [{}, { prune: true }, { uninstall: true }]) {
+        assert.throws(
+          () => syncWorkflowKit({ targetDir, platforms: ['claude-code'], ...extra }),
+          /Corrupted kit manifest/,
+        );
+      }
+      assert.equal(fs.readFileSync(skillFile, 'utf8'), originalSkill);
+      fs.writeFileSync(manifestPath, originalManifest, 'utf8');
+    }
+  } finally {
+    fs.rmSync(targetDir, { recursive: true, force: true });
+  }
+});
+
+test('target under a regular file or ELOOP symlink throws a clean directory error', () => {
+  const parent = makeTempDir();
+  try {
+    const file = path.join(parent, 'file.txt');
+    fs.writeFileSync(file, 'not a directory\n', 'utf8');
+    const underFile = path.join(file, 'sub');
+    for (const dryRun of [true, false]) {
+      assertCleanTargetError(
+        () => syncWorkflowKit({ targetDir: underFile, platforms: ['claude-code'], dryRun }),
+        /Target path is a file, not a directory/,
+      );
+    }
+
+    const loop = path.join(parent, 'loop');
+    fs.symlinkSync(loop, loop);
+    const underLoop = path.join(loop, 'sub');
+    for (const dryRun of [true, false]) {
+      assertCleanTargetError(
+        () => syncWorkflowKit({ targetDir: underLoop, platforms: ['claude-code'], dryRun }),
+        /Target path is not a usable directory/,
+      );
+    }
+  } finally {
+    try {
+      fs.unlinkSync(path.join(parent, 'loop'));
+    } catch {
+      // already gone
+    }
+    fs.rmSync(parent, { recursive: true, force: true });
+  }
+});
+
+test('case-sensitive hard-link with flipped case is not unlinked during sync', (t) => {
+  const targetDir = makeTempDir();
+  try {
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+    const skillFile = path.join(targetDir, '.claude/skills/tdd/SKILL.md');
+    const flipped = path.join(targetDir, '.claude/skills/tdd/skill.md');
+    try {
+      fs.linkSync(skillFile, flipped);
+    } catch {
+      t.skip('filesystem does not support a flipped-case hard link');
+      return;
+    }
+    const names = new Set(fs.readdirSync(path.dirname(skillFile)));
+    if (!names.has('SKILL.md') || !names.has('skill.md')) {
+      t.skip('requires a case-sensitive filesystem');
+      return;
+    }
+    const ino = fs.lstatSync(flipped).ino;
+    syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+    assert.equal(fs.lstatSync(flipped).ino, ino);
+    assert.equal(fs.existsSync(flipped), true);
   } finally {
     fs.rmSync(targetDir, { recursive: true, force: true });
   }
