@@ -65,24 +65,29 @@ function snapshotTree(dir) {
   return out;
 }
 
-function assertNoDoubleReportedRemovals(actions) {
-  const removed = actions.filter((action) => action.status === 'remove').map((action) => action.path);
-  assert.equal(new Set(removed).size, removed.length, `duplicate identical remove paths: ${removed.join(', ')}`);
-  for (let i = 0; i < removed.length; i += 1) {
-    for (let j = 0; j < removed.length; j += 1) {
+function assertNoAncestorDescendantRemovals(paths) {
+  for (let i = 0; i < paths.length; i += 1) {
+    for (let j = 0; j < paths.length; j += 1) {
       if (i === j) continue;
-      const dir = removed[i];
-      const other = removed[j];
+      const dir = paths[i];
+      const other = paths[j];
       const rel = path.relative(dir, other);
       assert.ok(
-        rel.startsWith('..') || path.isAbsolute(rel),
+        rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel),
         `double-reported removal of ${other} under ${dir}`,
       );
     }
   }
+}
+
+function assertNoDoubleReportedRemovals(actions) {
+  const removed = actions.filter((action) => action.status === 'remove').map((action) => action.path);
+  assert.equal(new Set(removed).size, removed.length, `duplicate identical remove paths: ${removed.join(', ')}`);
+  assertNoAncestorDescendantRemovals(removed);
   if (process.platform === 'darwin' || process.platform === 'win32') {
     const folded = removed.map((item) => String(item).toLowerCase());
     assert.equal(new Set(folded).size, folded.length, `case-duplicate remove paths: ${removed.join(', ')}`);
+    assertNoAncestorDescendantRemovals(folded);
   }
 }
 
@@ -1224,6 +1229,48 @@ test('case-sensitive hard-link with flipped case is not unlinked during sync', (
     assert.equal(fs.existsSync(flipped), true);
   } finally {
     fs.rmSync(targetDir, { recursive: true, force: true });
+  }
+});
+
+test('assertNoDoubleReportedRemovals rejects case-variant parent+child removals', () => {
+  const actions = [
+    { status: 'remove', path: path.join('/tmp', 'skills', 'tdd') },
+    { status: 'remove', path: path.join('/tmp', 'skills', 'TDD', 'SKILL.md') },
+  ];
+  if (process.platform === 'darwin' || process.platform === 'win32') {
+    assert.throws(
+      () => assertNoDoubleReportedRemovals(actions),
+      /double-reported removal/,
+    );
+  } else {
+    assert.doesNotThrow(() => assertNoDoubleReportedRemovals(actions));
+  }
+});
+
+test('sync succeeds for empty non-ASCII target under a traverse-only parent', (t) => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) {
+    t.skip('requires non-root POSIX directory permissions');
+    return;
+  }
+  const root = makeTempDir();
+  const restricted = path.join(root, 'restricted');
+  const targetDir = path.join(restricted, '作業1');
+  fs.mkdirSync(targetDir, { recursive: true });
+  try {
+    fs.chmodSync(restricted, 0o711);
+    assert.doesNotThrow(() => {
+      syncWorkflowKit({ targetDir, platforms: ['claude-code'], dryRun: true });
+    });
+    const result = syncWorkflowKit({ targetDir, platforms: ['claude-code'] });
+    assert.ok(result.skills.length > 0);
+    assert.equal(result.warnings.some((warning) => /EACCES|EPERM/.test(warning)), false);
+  } finally {
+    try {
+      fs.chmodSync(restricted, 0o755);
+    } catch {
+      // restore so recursive cleanup can proceed
+    }
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 

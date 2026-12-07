@@ -189,19 +189,33 @@ function flipAsciiCase(value) {
 }
 
 function probeCaseSensitivityInDir(dirPath) {
-  const dir = fs.opendirSync(dirPath);
+  let dir;
+  try {
+    dir = fs.opendirSync(dirPath);
+  } catch (err) {
+    if (err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'ENOENT') return null;
+    throw err;
+  }
   try {
     let dirent;
     while ((dirent = dir.readSync()) !== null) {
       const entry = dirent.name;
       const flipped = flipAsciiCase(entry);
       if (flipped === entry) continue;
-      const entryStat = fs.lstatSync(path.join(dirPath, entry));
+      let entryStat;
+      try {
+        entryStat = fs.lstatSync(path.join(dirPath, entry));
+      } catch (err) {
+        if (err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'EPERM') continue;
+        throw err;
+      }
       try {
         const other = fs.lstatSync(path.join(dirPath, flipped));
         return other.dev === entryStat.dev && other.ino === entryStat.ino;
-      } catch {
-        return false;
+      } catch (err) {
+        if (err.code === 'ENOENT') return false;
+        if (err.code === 'EACCES' || err.code === 'EPERM') continue;
+        throw err;
       }
     }
     return null;
@@ -221,7 +235,7 @@ function isCaseInsensitiveFs(dir) {
     try {
       st = fs.lstatSync(current);
     } catch (err) {
-      if (err.code !== 'ENOENT') throw err;
+      if (err.code !== 'ENOENT' && err.code !== 'EACCES' && err.code !== 'EPERM') throw err;
       const parent = path.dirname(current);
       if (parent === current) return process.platform === 'darwin';
       current = parent;
@@ -250,7 +264,9 @@ function isCaseInsensitiveFs(dir) {
     try {
       parentStat = fs.lstatSync(parent);
     } catch (err) {
-      if (err.code === 'ENOENT') return process.platform === 'darwin';
+      if (err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'EPERM') {
+        return process.platform === 'darwin';
+      }
       throw err;
     }
     if (parentStat.isSymbolicLink() || !parentStat.isDirectory() || parentStat.dev !== targetDev) {
@@ -262,8 +278,9 @@ function isCaseInsensitiveFs(dir) {
       try {
         const other = fs.lstatSync(path.join(parent, flipped));
         return other.dev === currentStat.dev && other.ino === currentStat.ino;
-      } catch {
-        return false;
+      } catch (err) {
+        if (err.code === 'ENOENT') return false;
+        if (err.code !== 'EACCES' && err.code !== 'EPERM') throw err;
       }
     }
     const probed = probeCaseSensitivityInDir(parent);
