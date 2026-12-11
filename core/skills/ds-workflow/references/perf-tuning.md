@@ -11,7 +11,7 @@
    - **先看漸近複雜度**：是否出現隱性 $O(n^2)$（例如 C++ 忘記 pass-by-reference 造成容器拷貝、Python `list.pop(0)`、Hash Table 沒 rehash 導致鏈過長、樹退化成斜樹）？換對資料結構永遠比微調常數有效。
    - **再看常數與記憶體局部性**：減少動態配置次數（`reserve()` / object pool）、避免頻繁快取失誤（cache miss）、關閉 C++ I/O 同步（`ios::sync_with_stdio(false); cin.tie(nullptr);`）。
 4. **記錄 Before / After 證據**：
-   - 重跑相同測資，將對比表寫入 `.workflow/<task-slug>/journal.md`，Stage 5 可直接放進 `REPORT.md` 作為強力佐證。
+   - 重跑相同測資，將對比表寫入 `.workflow/<task-slug>/journal.md`，Stage 6 可直接放進 `REPORT.md` 作為強力佐證。
 
 | 測試規模 $N$ | 版本 / 資料結構 | 執行時間 (ms) | 峰值記憶體 (MB) | 加速比 / 說明 |
 |---|---|---:|---:|---|

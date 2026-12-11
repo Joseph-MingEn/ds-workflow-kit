@@ -13,8 +13,8 @@ description: >-
 在動手寫任何核心程式碼之前，先釐清「用什麼模型與架構」、「為什麼用這個資料結構」、「時間／空間複雜度到底是多少」，並與使用者對齊確認，避免寫完才發現複雜度超標或不懂自己在寫什麼。
 
 ## 執行深度（依任務分級）
-- **Lab / HW（小作業）**：在對話中輸出精簡版設計摘要（涵蓋下方 1–4 項核心要點），使用者確認後把關鍵選型理由記進 `.workflow/<task-slug>/journal.md` 即可進 Stage 3。
-- **Project（專題 / 大作業）**：依照 [design-template.md](./references/design-template.md) 寫入 `.workflow/<task-slug>/design.md`，並同步重點到 `journal.md`。
+- **Lab / HW（小作業）**：在對話中輸出精簡版設計與測資計畫（涵蓋下方 1–4 項核心要點），接著交給 [`../ds-plan-review/SKILL.md`](../ds-plan-review/SKILL.md) 完成輕量 Plan Review 並與使用者確認後，將關鍵選型理由記進 `.workflow/<task-slug>/journal.md`，再進入 Stage 4 實作。
+- **Project（專題 / 大作業）**：依照 [design-template.md](./references/design-template.md) 寫入 `.workflow/<task-slug>/design.md`，送交 [`../ds-plan-review/SKILL.md`](../ds-plan-review/SKILL.md) 執行獨立 Plan Review，通過並對齊後同步重點到 `journal.md`。
 - **`<task-slug>` 慣例**：若目前作業已有 `.workflow/<slug>/` 資料夾就沿用；否則建立短 kebab-case slug（例如 `hw2-avl-tree`）。缺少 `journal.md` 時，從 [`../ds-workflow/references/journal-template.md`](../ds-workflow/references/journal-template.md) 初始化。
 
 ## 必須涵蓋的四個設計要素
@@ -40,8 +40,8 @@ description: >-
 ### 4. 測資與邊界規劃
 - 列出本次實作的關鍵驗收條件（AC）與對應邊界測資（空結構、單筆、重複鍵值、極端輸入、對抗測資、大 $N$ 效能或對拍測試）。
 
-## 強制對齊關卡（進入 Stage 3 前）
-完成上述設計後，**向使用者簡短呈報並確認**：
+## 交接給 Stage 3（Plan Review）與實作前對齊
+完成上述設計與測資計畫後，先進入 [`../ds-plan-review/SKILL.md`](../ds-plan-review/SKILL.md) 執行 **Stage 3（Plan Review）**（檢查複雜度推導、禁用函式庫、記憶體所有權與邊界測資）；通過後向使用者簡短呈報並確認：
 1. 確認採用的資料結構與架構方向。
 2. 確認推導出的時間／空間複雜度符合題目限制。
-3. 確認是否同意進入 Stage 3 實作（若使用者提出替代想法或調整，將「為何改選／否決原案」記進 `journal.md`——這正是很棒的個人貢獻與決策紀錄）。
+3. 確認是否同意進入 Stage 4 實作（若使用者提出替代想法或調整，將「為何改選／否決原案」記進 `journal.md`——這正是很棒的個人貢獻與決策紀錄）。

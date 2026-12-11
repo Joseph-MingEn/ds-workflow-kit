@@ -10,7 +10,7 @@
   3. 效能／TLE 問題先建立可重現的大 $N$ 計時基準，再定位瓶頸（參見 [`../ds-workflow/references/perf-tuning.md`](../ds-workflow/references/perf-tuning.md)）。
 - **無 Git 資料夾時的降級**：若作業資料夾沒有 `.git/`，不要對 `git rev-parse` / `git diff` / `git bisect` 失敗而中斷，也**不要**擅自 `git init`。直接檢查作業的核心原始碼與測試檔，並把除錯紀錄寫進 `.workflow/<task-slug>/journal.md`。
 - **Web UI HITL 腳本不在範圍內**：`scripts/hitl-loop.template.sh` 與需要真人點擊網頁的 HITL bash 迴圈，預設超出 CLI／資料結構課程作業範圍；除非使用者明確要求，否則不要去找或執行該腳本。
-- **收尾必做（為 Stage 5 報告留證據）**：Bug 修復並通過回歸測試後，將「現象、根因、解法、驗證方式」精簡寫入 `.workflow/<task-slug>/journal.md` 的「遇到的問題與解決過程」區段，並在小步 commit message 中記下正確根因（僅當資料夾已是 Git repo 時）。
+- **收尾必做（為 Stage 6 報告留證據）**：Bug 修復並通過回歸測試後，將「現象、根因、解法、驗證方式」精簡寫入 `.workflow/<task-slug>/journal.md` 的「遇到的問題與解決過程」區段，並在小步 commit message 中記下正確根因（僅當資料夾已是 Git repo 時）。
 
 ---
 

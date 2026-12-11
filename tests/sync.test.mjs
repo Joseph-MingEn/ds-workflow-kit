@@ -26,12 +26,31 @@ const EXPECTED_SKILLS = [
   'code-review',
   'diagnosing-bugs',
   'ds-design',
+  'ds-plan-review',
   'ds-report',
   'ds-workflow',
   'grill-me',
   'grilling',
   'tdd',
 ];
+
+function isTmpdirCaseInsensitive() {
+  const probeDir = makeTempDir('ds-case-probe-');
+  try {
+    const upper = path.join(probeDir, 'CaseProbe.txt');
+    const lower = path.join(probeDir, 'caseprobe.txt');
+    fs.writeFileSync(upper, 'probe\n', 'utf8');
+    const upperStat = fs.lstatSync(upper);
+    try {
+      const lowerStat = fs.lstatSync(lower);
+      return upperStat.dev === lowerStat.dev && upperStat.ino === lowerStat.ino;
+    } catch {
+      return false;
+    }
+  } finally {
+    fs.rmSync(probeDir, { recursive: true, force: true });
+  }
+}
 
 function makeTempDir(prefix = 'ds-workflow-kit-test-') {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -174,12 +193,12 @@ test('applySkillOverlay inserts overlay right after frontmatter', () => {
   assert.match(rendered, /^---\nname: sample\ndescription: test\n---\n## Workflow Governance\nRule 1\n\n# Body\nHello$/);
 });
 
-test('full 4-platform sync installs 8 skills, injects overlays/adapters, copies SOP, and updates entry files', () => {
+test('full 4-platform sync installs 9 skills, injects overlays/adapters, copies SOP, and updates entry files', () => {
   const targetDir = makeTempDir();
   try {
     const result = syncWorkflowKit({ targetDir });
     assert.deepEqual(result.skills, EXPECTED_SKILLS);
-    assert.equal(result.skills.length, 8);
+    assert.equal(result.skills.length, 9);
     assert.equal(CURATED_UPSTREAM_SKILLS.length, 5);
     assert.equal(result.warnings.length, 0);
 
@@ -190,7 +209,12 @@ test('full 4-platform sync installs 8 skills, injects overlays/adapters, copies 
       assert.ok(fs.existsSync(path.join(bundleDir, 'ds-workflow', 'references', 'sop.md')));
       assert.ok(fs.existsSync(path.join(bundleDir, 'ds-workflow', 'references', 'journal-template.md')));
       assert.ok(fs.existsSync(path.join(bundleDir, 'ds-design', 'references', 'design-template.md')));
+      assert.ok(fs.existsSync(path.join(bundleDir, 'ds-plan-review', 'SKILL.md')));
       assert.ok(fs.existsSync(path.join(bundleDir, 'ds-report', 'references', 'report-template.md')));
+
+      const planReview = fs.readFileSync(path.join(bundleDir, 'ds-plan-review', 'SKILL.md'), 'utf8');
+      assert.match(planReview, /Stage 3: Plan Review/);
+      assert.doesNotMatch(planReview, /<!--\s*ADAPTER:/);
 
       const codeReview = fs.readFileSync(path.join(bundleDir, 'code-review', 'SKILL.md'), 'utf8');
       assert.match(codeReview, /Workflow Governance \(`ds-workflow-kit`\)/);
@@ -211,6 +235,18 @@ test('full 4-platform sync installs 8 skills, injects overlays/adapters, copies 
     const agentsReview = fs.readFileSync(path.join(targetDir, '.agents/skills/code-review/SKILL.md'), 'utf8');
     assert.match(agentsReview, /Codex 派發方式/);
     assert.match(agentsReview, /Antigravity 派發方式/);
+
+    const claudePlanReview = fs.readFileSync(path.join(targetDir, '.claude/skills/ds-plan-review/SKILL.md'), 'utf8');
+    assert.match(claudePlanReview, /#### Claude Code 派發方式/);
+    assert.doesNotMatch(claudePlanReview, /Cursor 派發方式/);
+
+    const agentsPlanReview = fs.readFileSync(path.join(targetDir, '.agents/skills/ds-plan-review/SKILL.md'), 'utf8');
+    assert.match(agentsPlanReview, /#### Codex 派發方式/);
+    assert.match(agentsPlanReview, /#### Antigravity 派發方式/);
+
+    const cursorPlanReview = fs.readFileSync(path.join(targetDir, '.cursor/skills/ds-plan-review/SKILL.md'), 'utf8');
+    assert.match(cursorPlanReview, /#### Cursor 派發方式/);
+    assert.doesNotMatch(cursorPlanReview, /Claude Code 派發方式/);
 
     // Entry files & .gitignore
     const agentsMd = fs.readFileSync(path.join(targetDir, 'AGENTS.md'), 'utf8');
@@ -778,7 +814,15 @@ test('rendered skills have intact links, overlays, adapters, and openai.yaml', (
       assert.match(sop, /Project 必寫，Lab 免寫/);
       assert.match(sop, /\[待本人補充/);
 
-      for (const core of ['ds-workflow', 'ds-design', 'ds-report']) {
+      const planReview = fs.readFileSync(path.join(bundleDir, 'ds-plan-review', 'SKILL.md'), 'utf8');
+      assert.match(planReview, /Independent Plan Review: Skipped \(Lab 輕量自審\)/);
+      assert.match(planReview, /作業禁用函式庫規則（若有）/);
+      assert.match(planReview, /最多 2 輪上限/);
+      assert.doesNotMatch(planReview, /<!--\s*ADAPTER:/);
+      assert.doesNotMatch(planReview, /(?<!#)### (?:Cursor|Codex|Claude Code|Antigravity) 派發方式/);
+      assert.match(planReview, /#### (?:Cursor|Codex|Claude Code|Antigravity) 派發方式/);
+
+      for (const core of ['ds-workflow', 'ds-design', 'ds-plan-review', 'ds-report']) {
         const yaml = fs.readFileSync(path.join(bundleDir, core, 'agents', 'openai.yaml'), 'utf8');
         assert.match(yaml, /interface:/);
         assert.match(yaml, /display_name:/);
@@ -1087,7 +1131,7 @@ test('--uninstall with case-variant manifest entries is clean', () => {
     { skills: ['TDD'], files: ['tdd/SKILL.md'] },
     { skills: ['tdd'], files: ['TDD/SKILL.md'] },
   ];
-  const caseInsensitiveDisk = process.platform === 'darwin' || process.platform === 'win32';
+  const caseInsensitiveDisk = isTmpdirCaseInsensitive();
   for (const poisoning of poisonings) {
     for (const renameOnDisk of caseInsensitiveDisk ? [false, true] : [false]) {
       const targetDir = makeTempDir();
@@ -1257,7 +1301,8 @@ test('sync succeeds for empty non-ASCII target under a traverse-only parent', (t
   const targetDir = path.join(restricted, '作業1');
   fs.mkdirSync(targetDir, { recursive: true });
   try {
-    fs.chmodSync(restricted, 0o711);
+    fs.chmodSync(restricted, 0o111);
+    assert.throws(() => fs.readdirSync(restricted), { code: 'EACCES' });
     assert.doesNotThrow(() => {
       syncWorkflowKit({ targetDir, platforms: ['claude-code'], dryRun: true });
     });

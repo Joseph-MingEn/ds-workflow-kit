@@ -1,0 +1,3 @@
+interface:
+  display_name: "DS Plan Review"
+  short_description: "Review Data Structures design, Big-O claims, and test plan before coding"

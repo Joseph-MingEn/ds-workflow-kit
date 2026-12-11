@@ -1,7 +1,7 @@
 ---
 name: ds-report
 description: >-
-  Stage 5 (Report) for Data Structures coursework: synthesize code,
+  Stage 6 (Report) for Data Structures coursework: synthesize code,
   .workflow/<slug>/journal.md, design.md, and git history into a clean,
   PDF-friendly Traditional Chinese REPORT.md covering approach/architecture,
   data structure rationale, time/space complexity, real problems and fixes,
@@ -9,7 +9,7 @@ description: >-
   self-check questions.
 ---
 
-# Stage 5: Course Report & AI Collaboration Disclosure（課程報告產出與核實）
+# Stage 6: Course Report & AI Collaboration Disclosure（課程報告產出與核實）
 
 把整個作業／專題的設計、實作、複雜度分析、真實除錯歷程，以及誠實透明的「個人貢獻與 AI 協作說明」整理成可直接繳交（或一鍵轉 PDF）的 **`REPORT.md`**（若作業有指定檔名如 `README.md`，優先沿用作業規定）。
 
@@ -18,7 +18,7 @@ description: >-
 1. 實際最終程式碼與測試檔案（確認複雜度與實作細節完全一致）。
 2. `.workflow/<task-slug>/journal.md` 與（若有）`design.md`。
 3. 若作業資料夾是 Git repo：`git log --stat`（回顧小步 commit，補抓關鍵修復與開發歷程）。若**沒有 `.git/`**，不要對 `git rev-parse` / `git log` 失敗而中斷，也**不要**擅自 `git init`；技術段落改以程式碼與測試為準，過程細節改看 `journal.md`。
-4. Stage 4（Review & Verify）的驗收證據表與實測數據。
+4. Stage 5（Review & Verify）的驗收證據表與實測數據。
 
 ### Missing Evidence Fallback（缺證據時的誠實降級）
 若 `journal.md`、`design.md` 或 git history **缺漏或過於稀疏**：

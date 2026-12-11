@@ -2,14 +2,14 @@
 
 **若與本段之後的上游正文衝突，以本段為準。**
 
-本技能在資料結構課程工作流中承擔 **Stage 4（Review & Verify：合併程式碼審查與最終驗收）**，無 PR 流程。
+本技能在資料結構課程工作流中承擔 **Stage 5（Review & Verify：合併程式碼審查與最終驗收）**，無 PR 流程。
 
 ### 1. 進入審查前置條件與變更範圍
-- 進入 Stage 4 前，Stage 3 的編譯、測試、邊界檢查與（C/C++）Sanitizer/記憶體檢查必須已通過，並整理簡短**自檢結果摘要**一併交給 reviewer。
+- 進入 Stage 5 前，Stage 4 的編譯、測試、邊界檢查與（C/C++）Sanitizer/記憶體檢查必須已通過，並整理簡短**自檢結果摘要**一併交給 reviewer。
 - **變更範圍判定（無 PR / 不強制分支）**：
   - 若使用者指定了 fixed point（commit / branch / tag），沿用該基準。
   - 若未指定且資料夾是 Git repo，檢視本次作業的相關檔案與 `git diff`（若為新作業 repo 尚無基準分支，直接審查本次作業的核心原始碼與測試檔案，不要因沒有 PR 分支而中斷）。
-  - **覆蓋上游「empty diff must fail」**：若未指定 fixed point，且工作區 `git diff` 為空（例如 Stage 3 小步里程碑已直接 commit 到 `main`），**不要**因空 diff 失敗，也**不要**停下來追問 fixed point；直接審查本次作業的核心原始碼與測試檔案（若可辨識 starter commit，則對該基準做 diff）。
+  - **覆蓋上游「empty diff must fail」**：若未指定 fixed point，且工作區 `git diff` 為空（例如 Stage 4 小步里程碑已直接 commit 到 `main`），**不要**因空 diff 失敗，也**不要**停下來追問 fixed point；直接審查本次作業的核心原始碼與測試檔案（若可辨識 starter commit，則對該基準做 diff）。
   - **無 Git 資料夾時的降級**：若作業資料夾沒有 `.git/`，不要對 `git rev-parse` / `git diff` 失敗而中斷，也**不要**擅自 `git init`。直接檢查作業的核心原始碼與測試檔，並對照 `.workflow/<task-slug>/journal.md`。
 - **規格來源優先順序**：`.workflow/<task-slug>/design.md`、`.workflow/<task-slug>/journal.md`、專案內題目說明檔（如 `README.md` / `spec.md`）、對話摘要。**忽略**正文中的 `.scratch/` 與 `/setup-matt-pocock-skills`；無外部 issue tracker 時不得中斷。
 - **覆蓋上游「If the spec is missing, skip the Spec sub-agent」**：即使是沒有 `design.md` 的 Lab 作業，**仍然要跑 Spec & Complexity 軸**，對照題目說明、對話摘要，以及程式碼宣稱的 Big-O。不得因為沒有獨立 spec 檔就跳過該軸。
@@ -35,11 +35,11 @@
 
 ### 4. 發現分級、3 輪上限與驗收證據表
 收到兩軸結果後（維持雙軸分別呈現，不合併重排）：
-- **Blocker**：違反題目規格、資料結構不變量破壞、記憶體錯誤／越界、實作複雜度不符合要求、誤用禁用函式庫 → 回 Stage 3 修復、補測、把修復過程補記進 `journal.md`，再重檢。
+- **Blocker**：違反題目規格、資料結構不變量破壞、記憶體錯誤／越界、實作複雜度不符合要求、誤用禁用函式庫 → 回 Stage 4 修復、補測、把修復過程補記進 `journal.md`，再重檢。
 - **Needs User Decision**：題目需求歧義或設計取捨衝突 → 停下詢問使用者。
-- **Non-blocking / Judgement Call**：可順手改善，或不阻塞進入 Stage 5。
+- **Non-blocking / Judgement Call**：可順手改善，或不阻塞進入 Stage 6。
 - **最多 3 輪上限**：連續 **3 輪**仍有未解 Blocker 或分歧，**強制停下**交由使用者裁決。
-- **最終驗收證據表（Stage 4 結束前必填）**：所有 Blocker 清空後，針對最終程式碼補上簡潔驗收表（供 Stage 5 `REPORT.md` 直接引用）：
+- **最終驗收證據表（Stage 5 結束前必填）**：所有 Blocker 清空後，針對最終程式碼補上簡潔驗收表（供 Stage 6 `REPORT.md` 直接引用）：
 
 | 驗收項目 / 複雜度目標 | 驗證方式（測試 / 指令 / 審查） | 結果 | 證據摘要 |
 |---|---|---|---|

@@ -1,4 +1,4 @@
-# Stage 3: Implement & Test Checklist（資料結構實作與自檢清單）
+# Stage 4: Implement & Test Checklist（資料結構實作與自檢清單）
 
 無 PR、不強制開分支，但保持乾淨的 Git 紀律、紮實的邊界／記憶體驗證，以及即時紀錄 `journal.md`。
 
@@ -11,7 +11,7 @@
 ## 2. 實作紀律與小步 Commit
 - [ ] 確認**未違反作業禁用函式庫規則**（例如題目要求手刻 Heap / Hash Table / AVL Tree 時，不可偷呼叫內建 `std::priority_queue` / `std::unordered_map` / `heapq`）。
 - [ ] 嚴格維護資料結構不變量（Invariants，例如 BST 排序性、AVL 平衡因子、Heap 堆積性質、Hash Table 負載因子與 rehash 條件、指標雙向連結一致性）。
-- [ ] 每完成一個穩定節點（基礎結構、核心操作、關鍵 Bug 修復、壓力測試通過）做一次**小步 commit**（僅當已是 Git repo），寫清楚做了什麼／修了什麼——這同時是 Stage 5 報告最可靠的客觀依據。
+- [ ] 每完成一個穩定節點（基礎結構、核心操作、關鍵 Bug 修復、壓力測試通過）做一次**小步 commit**（僅當已是 Git repo），寫清楚做了什麼／修了什麼——這同時是 Stage 6 報告最可靠的客觀依據。
 - [ ] 遇到卡關 Bug 或效能異常時，不要盲猜亂改：讀 [`../../diagnosing-bugs/SKILL.md`](../../diagnosing-bugs/SKILL.md)，先建最小可重現測資再修正。TLE / MLE 另見 [`./perf-tuning.md`](./perf-tuning.md)。
 
 ## 3. 語言別實作自檢（依本專案實際語言勾選）
@@ -40,7 +40,7 @@
 - [ ] **退化／對抗輸入**：已排序與反序插入（測試平衡樹／快排是否退化成 $O(n^2)$）、高碰撞 key（測試 Hash Table）。
 - [ ] **對拍測試（Stress / Oracle Test，強烈建議）**：用簡單暴力的參考實作（例如陣列線性掃描）與你的資料結構對跑數百～數千組隨機操作序列，逐筆比對輸出，最能抓出邊界與指標 Bug。
 
-## 5. 即時紀錄 `journal.md`（進入 Stage 4 前必做）
+## 5. 即時紀錄 `journal.md`（進入 Stage 5 前必做）
 - [ ] 已在 `.workflow/<task-slug>/journal.md` 補齊本次實作遇到的主要問題、根因與解法。
 - [ ] 已記錄本次關鍵的「使用者主導決策／修改」與「AI 協助內容（含模型／工具）」。
-- [ ] 已整理一份簡短「自檢結果摘要（執行指令＋通過輸出）」，供 Stage 4 Review & Verify 使用。
+- [ ] 已整理一份簡短「自檢結果摘要（執行指令＋通過輸出）」，供 Stage 5 Review & Verify 使用。

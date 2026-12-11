@@ -3,7 +3,7 @@
 - 兩個任務的提示詞必須分開：
   - **Standards** 軸：轉交資料結構安全清單（記憶體／邊界／禁用函式庫／隱性複雜度）+ Fowler smell baseline，以及**作業禁用函式庫規則（若有）**。
   - **Spec & Complexity** 軸：轉交作業題目說明、對話摘要與宣稱的 Big-O，以及 `.workflow/<task-slug>/design.md` 與 `journal.md`（若有）。
-- 兩者皆附變更檔案／`git diff`（無 Git 則改附核心原始碼與測試）與 Stage 3 測試／Sanitizer 自檢摘要。
+- 兩者皆附變更檔案／`git diff`（無 Git 則改附核心原始碼與測試）與 Stage 4 測試／Sanitizer 自檢摘要。
 - 每一輪重檢都必須派發**全新一對** subagent（不要沿用上一輪的 subagent 對話），並**附上上一輪 Blocker 清單與本次修正範圍**，確認已解決且無回歸。
 - 兩個審查 subagent 都必須把每項發現標成 `Blocker`、`Non-blocking` 或 `Needs User Decision`。
 - 若無法派發獨立 subagent，立即依下方降級規則處理。

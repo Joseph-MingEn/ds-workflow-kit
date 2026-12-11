@@ -1,1 +1,1 @@
-- **Cursor Skills 位置**：`.cursor/skills/`（總控 `ds-workflow`、設計 `ds-design`、報告 `ds-report` 與精選工程技能 `grill-me` / `grilling` / `tdd` / `diagnosing-bugs` / `code-review`）。
+- **Cursor Skills 位置**：`.cursor/skills/`（總控 `ds-workflow`、設計 `ds-design`、計畫審查 `ds-plan-review`、報告 `ds-report` 與精選工程技能 `grill-me` / `grilling` / `tdd` / `diagnosing-bugs` / `code-review`）。
