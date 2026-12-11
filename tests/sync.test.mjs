@@ -252,6 +252,7 @@ test('full 4-platform sync installs 9 skills, injects overlays/adapters, copies 
     const agentsMd = fs.readFileSync(path.join(targetDir, 'AGENTS.md'), 'utf8');
     assert.match(agentsMd, /<!-- ds-workflow-kit:start -->/);
     assert.match(agentsMd, /ds-workflow/);
+    assert.match(agentsMd, /One-shot/);
     assert.match(agentsMd, /<skills-dir>\/ds-workflow\/references\/journal-template\.md/);
     assert.match(agentsMd, /\[待本人補充/);
 
@@ -801,26 +802,30 @@ test('rendered skills have intact links, overlays, adapters, and openai.yaml', (
       assert.doesNotMatch(review, /(?<!#)### (?:Cursor|Codex|Claude Code|Antigravity) 派發方式/);
       assert.match(review, /#### (?:Cursor|Codex|Claude Code|Antigravity) 派發方式/);
 
+      const planReview = fs.readFileSync(path.join(bundleDir, 'ds-plan-review', 'SKILL.md'), 'utf8');
+      assert.match(planReview, /Independent Plan Review: Skipped \(Lab 輕量自審\)/);
+      assert.match(planReview, /作業禁用函式庫規則（若有）/);
+      assert.match(planReview, /最多 2 輪上限/);
+      assert.match(planReview, /One-shot 模式/);
+      assert.doesNotMatch(planReview, /<!--\s*ADAPTER:/);
+      assert.doesNotMatch(planReview, /(?<!#)### (?:Cursor|Codex|Claude Code|Antigravity) 派發方式/);
+      assert.match(planReview, /#### (?:Cursor|Codex|Claude Code|Antigravity) 派發方式/);
+
       const report = fs.readFileSync(path.join(bundleDir, 'ds-report', 'SKILL.md'), 'utf8');
       assert.match(report, /\[待本人補充/);
+      assert.match(report, /One-shot 模式/);
       assert.doesNotMatch(report, /\[待填寫/);
       const reportTemplate = fs.readFileSync(
         path.join(bundleDir, 'ds-report', 'references', 'report-template.md'),
         'utf8',
       );
       assert.match(reportTemplate, /\[待本人補充/);
+      assert.match(reportTemplate, /One-shot/);
       assert.doesNotMatch(reportTemplate, /\[待填寫/);
       const sop = fs.readFileSync(path.join(bundleDir, 'ds-workflow', 'references', 'sop.md'), 'utf8');
       assert.match(sop, /Project 必寫，Lab 免寫/);
       assert.match(sop, /\[待本人補充/);
-
-      const planReview = fs.readFileSync(path.join(bundleDir, 'ds-plan-review', 'SKILL.md'), 'utf8');
-      assert.match(planReview, /Independent Plan Review: Skipped \(Lab 輕量自審\)/);
-      assert.match(planReview, /作業禁用函式庫規則（若有）/);
-      assert.match(planReview, /最多 2 輪上限/);
-      assert.doesNotMatch(planReview, /<!--\s*ADAPTER:/);
-      assert.doesNotMatch(planReview, /(?<!#)### (?:Cursor|Codex|Claude Code|Antigravity) 派發方式/);
-      assert.match(planReview, /#### (?:Cursor|Codex|Claude Code|Antigravity) 派發方式/);
+      assert.match(sop, /One-shot/);
 
       for (const core of ['ds-workflow', 'ds-design', 'ds-plan-review', 'ds-report']) {
         const yaml = fs.readFileSync(path.join(bundleDir, core, 'agents', 'openai.yaml'), 'utf8');

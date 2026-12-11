@@ -37,7 +37,11 @@ AI 啟動工作流時先判定任務分級並簡述理由；使用者可隨時�
 | **Lab / HW（小作業）** | 每週程式作業、單一資料結構實作（Linked List、BST、AVL、Heap、Hash Table、Graph 等）、OJ 題 | 1. 簡短確認題目與禁用函式庫 → 2. 精簡 `ds-design`（留對話或簡短筆記）→ 3. 輕量 `ds-plan-review`（快速自審＋**必停確認選型與複雜度**）→ 4. 實作＋邊界測試＋記 `journal.md` → 5. 精簡 `code-review`（含規格與複雜度核對，**必填簡潔驗收證據表**）→ 6. 產出 `REPORT.md` → 7. 可選 3 行覆盤 | 僅維護 `.workflow/<task-slug>/journal.md` |
 | **Project（專題 / 大作業）** | 期中／期末專題、多資料結構整合、含演算法／模型架構或效能基準比較 | 1. 完整 `grilling` 釐清需求與範圍 → 2. 完整 `ds-design`（寫入 `.workflow/<task-slug>/design.md`）→ 3. 獨立 `ds-plan-review`（最多 2 輪＋必停對齊）→ 4. 拆步實作 + `tdd` + 效能/壓測 + `journal.md` → 5. 雙軸獨立 `code-review` + 完整驗收證據表 → 6. 完整 `REPORT.md`（含架構圖、比較實驗、個人／分組貢獻與 AI 協作）→ 7. 簡短覆盤 | `.workflow/<task-slug>/design.md` 與 `journal.md` |
 
-> **不可省略底線**：即使是最小的小作業，也不可省略 **（1）資料結構選型理由、複雜度與 Plan Review 確認、（2）邊界測試與實作自檢、（3）對照題目與複雜度的 Review & Verify（含簡潔驗收證據表）、（4）個人貢獻、AI 協作與實作心得的人工核實關卡**。
+> **不可省略底線**：即使是最小的小作業或 One-shot 模式，也不可省略 **（1）資料結構選型理由、複雜度推導與 Plan Review、（2）邊界測試與實作自檢、（3）對照題目與複雜度的 Review & Verify（含簡潔驗收證據表）、（4）Stage 6 個人貢獻、AI 協作與實作心得的人工核實關卡**。
+>
+> **執行模式（Standard 預設 vs. One-shot）**：
+> - **Standard（預設）**：於 Stage 3（實作前）與 Stage 6（報告定稿前）各停一次確認。
+> - **One-shot（使用者明示 `one-shot` / `一鍵跑完` / `自動推進` 時啟用）**：若題目規格明確，自動串跑 **Stage 1 → 2 → 3（Plan Review）→ 4（實作與測試）→ 5（雙軸審查與驗收）→ 6（產出 `REPORT.md` 草稿）**，**跳過 Stage 3 通過後的人工停頓**（將選型理由與複雜度記進 `journal.md`），僅在遇到重大歧義／禁用條件不明、破壞性操作、回退達上限（Stage 3 連 2 輪 / Stage 5 連 3 輪），以及最後 **Stage 6 核實報告與個人貢獻／心得**時停下；且 Section 5 必須誠實揭露本次採 One-shot 模式與 AI 實際協作範圍。
 >
 > **上游正文衝突**：同步後的 skill 在 frontmatter 之後插入 Workflow Governance overlay。若上游指示（例如 `/setup-matt-pocock-skills`、`.scratch/`、PR 描述等）與 overlay 衝突，**以 overlay 為準**。
 
@@ -47,7 +51,7 @@ AI 啟動工作流時先判定任務分級並簡述理由；使用者可隨時�
 
 一般可逆工作自主推進，僅在以下情況停下確認：
 1. **題目規格歧義或限制不明**（輸入規模 $N$、時間／空間限制、是否禁止使用特定內建容器如 `std::map` / `heapq` / `TreeMap`）。
-2. **資料結構選型、複雜度與 Plan Review 對齊（Stage 3 結束、進入實作前必停）**：動手寫核心程式前，簡要對齊「為什麼用這個結構、備選方案為何不選、時間／空間複雜度、Plan Review 結論」，確保學習者真正理解。
+2. **資料結構選型、複雜度與 Plan Review 對齊（Standard 模式 Stage 3 結束、進入實作前必停）**：動手寫核心程式前，簡要對齊「為什麼用這個結構、備選方案為何不選、時間／空間複雜度、Plan Review 結論」，確保學習者真正理解。**（One-shot 模式下，若 Plan Review 通過且無歧義則自動推進 Stage 4，並於 Stage 6 一次彙報設計摘要與口試自檢。）**
 3. **不可逆或破壞性操作**（大量覆寫既有檔案、破壞性 git 指令）。
 4. **回退達上限**（Stage 3 Plan Review 連續 **2 輪**未通過，或 Stage 5 Review & Verify 連續 **3 輪**未通過／與獨立 reviewer 有意見分歧）。
 5. **個人貢獻、AI 協作與實作心得核實（Stage 6 必停）**：`REPORT.md` 定稿前，**必須由使用者親自核對 Section 5「個人貢獻與 AI 協作說明」與 Section 6「實作心得」**，並一併列出第 4 節尚未解決的 `[待本人補充...]` 項目；確認 `<姓名 / 學號>` 已填、檔內不再殘留 `<...>` 或 `[待本人補充...]` 占位符。嚴禁 AI 捏造使用者的貢獻、心得，或漏記實際使用的模型與輔助範圍。

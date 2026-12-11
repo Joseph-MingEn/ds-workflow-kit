@@ -34,7 +34,9 @@ description: >-
 - **Needs User Decision**：需求歧義或重大設計取捨（例如時間換空間、手刻複雜度較高結構 vs. 實作風險） → 停下詢問使用者。
 - **Non-blocking**：小補充建議，可直接採納記錄於設計摘要，不阻塞流程。
 - **最多 2 輪上限**：Plan Review 連續 **2 輪**仍有未解 Blocker 或與 reviewer 有設計分歧時，**強制停下**彙整分歧與選項，交由使用者裁決（避免陷入過度設計）。
-- **進入 Stage 4 前必停確認（Human Checkpoint）**：Plan Review 通過後，向使用者簡短彙報定案後的「資料結構選型、時間／空間複雜度、Plan Review 結論與風險防呆」，確認使用者同意且完全理解，將關鍵選型決策記進 `.workflow/<task-slug>/journal.md`（若無則從 `../ds-workflow/references/journal-template.md` 初始化）後，再進入 **Stage 4（Implement & Test）**。
+- **進入 Stage 4 前對齊關卡**：Plan Review 通過後，先將關鍵選型決策與複雜度理由記進 `.workflow/<task-slug>/journal.md`（若無則從 `../ds-workflow/references/journal-template.md` 初始化）：
+  - **Standard 模式（預設，必停）**：向使用者簡短彙報定案後的「資料結構選型、時間／空間複雜度、Plan Review 結論與風險防呆」，確認使用者同意且完全理解後，再進入 **Stage 4（Implement & Test）**。
+  - **One-shot 模式（使用者明示時）**：Plan Review 零 Blocker 且無需求歧義時，**不中斷等待回覆**，直接推進 **Stage 4（Implement & Test）**，並於 `journal.md` 註記本次由 One-shot 自動定案，留待 Stage 6 一併彙報設計摘要與口試自檢。
 
 ## 5. 無法啟動獨立 Reviewer 時的降級規則
 若目前環境無法啟動隔離上下文的唯讀 subagent：

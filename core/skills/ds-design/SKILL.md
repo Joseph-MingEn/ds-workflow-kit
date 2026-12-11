@@ -41,7 +41,6 @@ description: >-
 - 列出本次實作的關鍵驗收條件（AC）與對應邊界測資（空結構、單筆、重複鍵值、極端輸入、對抗測資、大 $N$ 效能或對拍測試）。
 
 ## 交接給 Stage 3（Plan Review）與實作前對齊
-完成上述設計與測資計畫後，先進入 [`../ds-plan-review/SKILL.md`](../ds-plan-review/SKILL.md) 執行 **Stage 3（Plan Review）**（檢查複雜度推導、禁用函式庫、記憶體所有權與邊界測資）；通過後向使用者簡短呈報並確認：
-1. 確認採用的資料結構與架構方向。
-2. 確認推導出的時間／空間複雜度符合題目限制。
-3. 確認是否同意進入 Stage 4 實作（若使用者提出替代想法或調整，將「為何改選／否決原案」記進 `journal.md`——這正是很棒的個人貢獻與決策紀錄）。
+完成上述設計與測資計畫後，先進入 [`../ds-plan-review/SKILL.md`](../ds-plan-review/SKILL.md) 執行 **Stage 3（Plan Review）**（檢查複雜度推導、禁用函式庫、記憶體所有權與邊界測資）：
+- **Standard 模式（預設）**：Plan Review 通過後向使用者簡短呈報並確認：(1) 採用的資料結構與架構方向、(2) 時間／空間複雜度符合題目限制、(3) 同意進入 Stage 4 實作（若使用者調整方案，將原因記進 `journal.md`）。
+- **One-shot 模式**：Plan Review 零 Blocker 且無需求歧義時，記進 `journal.md` 後自動推進 Stage 4，留待 Stage 6 一併彙報設計摘要。

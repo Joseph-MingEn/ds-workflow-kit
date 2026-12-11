@@ -35,7 +35,19 @@ flowchart LR
 報告檔名：REPORT.md
 ```
 
-### 情境 B：期中／期末專題（Project，個人或分組）
+### 情境 B：One-shot 自動推進模式（題目已給齊、想一次跑到底）
+適合：規格清楚的小作業或想一次拿到「通過 Plan Review＋測試＋雙軸審查的程式碼與報告草稿」，最後再統一核對與補個人心得。
+
+```text
+請啟動 ds-workflow（Lab 分級、one-shot 模式），這是這週的資料結構作業：
+<貼上完整題目說明或指向題目檔>
+語言：C++17（或 Python / Java）
+禁用規則：不可使用 std::map / std::priority_queue（若無就寫無）
+報告檔名：REPORT.md
+```
+> **One-shot 行為說明**：Stage 1–5（含 Plan Review、測試、雙軸審查與自動回修）一路自動完成；**絕不省略任何品質關卡**，並固定在 **Stage 6 停下**交付程式／驗收摘要、選型與複雜度總結、`REPORT.md` 草稿與 2–3 題口試自檢，由你核實個人貢獻、AI 協作（誠實揭露採 One-shot）與實作心得後定稿。
+
+### 情境 C：期中／期末專題（Project，個人或分組）
 適合：多資料結構整合系統、搜尋／索引引擎、效能比較實驗、演算法／模型應用。
 
 ```text
@@ -45,7 +57,7 @@ flowchart LR
 先用 grill-me 幫我把需求、架構與資料結構取捨問清楚。
 ```
 
-### 情境 C：只需要單獨跑其中一個階段
+### 情境 D：只需要單獨跑其中一個階段
 - **只想釐清規格與設計取捨**：`用 /grill-me（或 grilling）針對這題的設計樹訪問我`
 - **只想寫設計與複雜度分析**：`執行 ds-design，幫我比較這題適合的資料結構與時間／空間複雜度`
 - **動手寫之前先檢查設計與計畫漏洞**：`執行 ds-plan-review，幫我審查這份設計的複雜度推導、禁用規則與邊界測資有沒有漏洞`
@@ -95,6 +107,9 @@ A：在 Stage 1（或呼叫 `ds-report` 時）直接講「報告寫進 `README.m
 
 **Q：如何把 `REPORT.md` 轉成 PDF 繳交？**
 A：範本使用標準 Markdown + LaTeX 數學式（`$O(n \log n)$`）+ Mermaid 圖表，可直接用 VS Code Markdown PDF 擴充套件、Typora、Obsidian 或 Pandoc 匯出成排版乾淨的 PDF。
+
+**Q：想直接 one-shot 跑到底，不要在實作前停下來問我，可以嗎？**
+A：可以！啟動時說「`啟動 ds-workflow one-shot`」即可。AI 會在題目無重大歧義下自動完成設計、Plan Review、實作測試、雙軸審查並寫出 `REPORT.md` 草稿，只在最後 Stage 6 停下讓你核實個人貢獻（並誠實標註使用 One-shot）、補寫實作心得與做口試自檢。
 
 **Q：小作業真的很簡單，每次都要跑獨立 subagent `ds-plan-review` 和 `code-review` 嗎？**
 A：不用硬扛。SOP 規定 **Project** 必須跑獨立審查；**Lab / HW** 任務若很小，Plan Review 與 Code Review 都可切換為嚴格輕量自審（確認禁用規則、複雜度真偽、記憶體與邊界並附上驗收表即可）。

@@ -86,7 +86,7 @@ flowchart LR
 
 ### 5.1 使用的 AI 模型與協作架構
 - **使用工具與模型**：[待本人補充：實際使用的平台與模型名稱]
-- **協作工作流架構**：採用 `ds-workflow-kit` 精簡 7 階段流程。**只列出本次實際執行的階段**（不必宣稱 7 段都跑完；例如 Lab 可能是 Clarify → Design & Plan → Plan Review → Implement & Test → Review & Verify → Report），並簡述各段實際做了什麼。
+- **協作工作流架構**：採用 `ds-workflow-kit` 精簡 7 階段流程（執行模式：`Standard` 或 `One-shot`）。**只列出本次實際執行的階段**（不必宣稱 7 段都跑完；若為 One-shot 模式須誠實標註 Stage 1–5 由 AI 自動推進），並簡述各段實際做了什麼。
 
 ### 5.2 個人貢獻與 AI 協作分工
 > 僅填寫有證據（對話 / `journal.md` / git）的列與儲格；沒有實例就留 `[待本人補充]` 或刪列，不要編造審核故事。
